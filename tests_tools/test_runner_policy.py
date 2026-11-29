@@ -22,3 +22,19 @@ def test_unconditional_or_wrong_visibility_runners_are_refused(tmp_path, selecto
     (directory / 'ci.yml').write_text('jobs:\n  check:\n    runs-on: ' + selector + '\n')
     with pytest.raises(ValueError, match='public runner'):
         policy.check(tmp_path)
+
+
+
+def test_local_azure_publisher_is_subject_to_the_same_hosted_runner_policy(tmp_path):
+    directory = tmp_path / '.github/workflows'
+    directory.mkdir(parents=True)
+    caller = directory / 'publish-azure-runtime.yml'
+    caller.write_text('jobs:\n  mirror:\n    uses: ./.github/workflows/publish-azure-runtime-image.yml\n')
+    reusable = directory / 'publish-azure-runtime-image.yml'
+    with pytest.raises(ValueError, match='reusable runner policy'):
+        policy.check(tmp_path)
+    reusable.write_text('jobs:\n  publish:\n    runs-on: self-hosted\n')
+    with pytest.raises(ValueError, match='public runner'):
+        policy.check(tmp_path)
+    reusable.write_text('jobs:\n  publish:\n    runs-on: ubuntu-24.04\n')
+    policy.check(tmp_path)

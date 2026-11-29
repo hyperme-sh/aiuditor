@@ -8,7 +8,9 @@ SELECTOR = 'ubuntu-24.04'
 
 def check(root):
     selectors = []
-    for workflow in (Path(root) / '.github/workflows').glob('*.yml'):
+    directory = Path(root) / '.github/workflows'
+    approved = directory / 'publish-azure-runtime-image.yml'
+    for workflow in directory.glob('*.yml'):
         text = workflow.read_text()
         for line in text.splitlines():
             if re.match(r'\s*runs-on:', line):
@@ -16,8 +18,13 @@ def check(root):
                 if value != SELECTOR:
                     raise ValueError(f'{workflow.name}: public runner must be ubuntu-24.04')
                 selectors.append(value)
-        if re.search(r'^\s+uses:.*\.github/workflows/', text, re.M):
-            raise ValueError(f'{workflow.name}: reusable runner policy needs explicit review')
+        for called in re.findall(r'^\s+uses:\s*(\S+\.github/workflows/\S+)', text, re.M):
+            if (workflow.name != 'publish-azure-runtime.yml'
+                    or called != './.github/workflows/publish-azure-runtime-image.yml'
+                    or not approved.is_file() or approved.is_symlink()):
+                raise ValueError(f'{workflow.name}: reusable runner policy needs explicit review')
+            # The same-commit local workflow is checked for hosted runners by
+            # the same pass. Every other reusable workflow still fails closed.
     if not selectors:
         raise ValueError('No runner selectors found')
 
