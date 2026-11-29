@@ -8,7 +8,8 @@ source = (root / '.github/workflows/package.yml').read_text()
 # Execute the actual channel step: stale queued builds cannot publish, and a
 # source/config mismatch cannot advance even when its commit is current main.
 start = source.index('          current=$(gh api')
-end = source.index('      - name: Verify public anonymous container access', start)
+end = source.index('
+      - ', start)
 channel_block = source[start:end]
 channel_fake = r'''
 gh() { printf '%s\n' "$LATEST_HEAD"; }
@@ -17,7 +18,8 @@ docker() {
     'image inspect')
       if [[ "$*" == *org.opencontainers.image.revision* ]]; then printf '%s\n' "$IMAGE_REVISION";
       else printf '%s\n' "$IMAGE_ID"; fi ;;
-    'push '*) printf 'push\n' >> "$CALLS" ;;
+    'push '*) printf 'push\n' >> "$CALLS"; printf 'test: digest: %s size: 1\n' "$PUSH_DIGEST" ;;
+    'buildx imagetools') printf '%s\n' "$PUSH_DIGEST" ;;
     *) : ;;
   esac
 }
@@ -34,7 +36,7 @@ with tempfile.TemporaryDirectory() as directory:
             env=dict(os.environ,LATEST_HEAD=latest,IMAGE_REVISION=revision,IMAGE_ID=image_id,
                      GITHUB_SHA='a'*40,GITHUB_REPOSITORY='example/plane',QUALIFIED_REF='plane:ci-1-1',
                      QUALIFIED_ID='sha256:'+'c'*64,RUNNER_TEMP=directory,GH_TOKEN='fixture-only',
-                     GITHUB_ACTOR='fixture',GITHUB_STEP_SUMMARY=str(Path(directory)/'summary'),CALLS=str(calls)),
+                     GITHUB_ACTOR='fixture',PUSH_DIGEST='sha256:'+'e'*64,GITHUB_OUTPUT=str(Path(directory)/'output'),GITHUB_STEP_SUMMARY=str(Path(directory)/'summary'),CALLS=str(calls)),
             cwd=directory,capture_output=True,text=True)
         assert (result.returncode==0)==success,(name,result.stderr)
         assert calls.exists()==pushed,name
