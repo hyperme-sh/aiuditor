@@ -371,3 +371,9 @@ cases live under `nightly/`; ordinary PR checks remain unit and contract checks.
 
 Enrolled-host tool policy and machine-signed review are documented in
 [host capabilities](docs/host-capabilities.md). This is separate from model routing.
+
+## Container image selection
+
+Container builds and CI select images by version or channel tag. CI checks
+Dockerfiles, Compose files, and workflow image declarations for digest selectors.
+A resolved digest may be recorded as provenance.
