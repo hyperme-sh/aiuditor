@@ -95,7 +95,7 @@ def declaration():
             "class_id": "agx-large",
             "backend": "cuda-jetson",
             "runtime": "nvidia",
-            "runtime_image_digest": "registry.example.com/runtime/model@sha256:"
+            "runtime_image_ref": "registry.example.com/runtime/model@sha256:"
             + "c" * 64,
             "configuration": configuration,
             "configuration_sha256": canonical_hash(configuration),
@@ -110,14 +110,16 @@ def declaration():
 
 def evidence(body):
     target = body["target"]
+    historical_target = dict(target)
+    historical_target["runtime_image_digest"] = historical_target.pop("runtime_image_ref")
     return {
-        "target_sha256": canonical_hash(target),
+        "target_sha256": canonical_hash(historical_target),
         "lab_job_id": body["lab_job_id"],
         "lab_device_id": body["lab_device_id"],
         "observed_class_id": target["class_id"],
         "file_sha256": target["file_sha256"],
         "backend": target["backend"],
-        "runtime_image_digest": target["runtime_image_digest"],
+        "runtime_image_ref": target["runtime_image_ref"],
         "configuration_sha256": target["configuration_sha256"],
         "soak_passed": True,
         "egress_ok": True,
@@ -149,7 +151,7 @@ async def test_exact_target_and_human_hold_survive_retries_and_live_role_revocat
         ("observed_class_id", "nx-volume"),
         ("configuration_sha256", "e" * 64),
         ("file_sha256", "e" * 64),
-        ("runtime_image_digest", "changed"),
+        ("runtime_image_ref", "changed"),
         ("lab_job_id", str(uuid.uuid4())),
     ]:
         assert (
@@ -290,25 +292,24 @@ async def test_password_authenticated_nonhuman_cannot_resolve_admission(plane, a
     assert response.status_code == 403
 
 
-@pytest.mark.parametrize('image_field', ['runtime_image', 'runtime_image_digest'])
-async def test_audchannel_preserves_host_report_and_tenant_refusal(plane, monkeypatch, image_field):
+async def test_audchannel_preserves_host_report_and_tenant_refusal(plane, monkeypatch):
     client, _, tenant, service = plane
     repository = 'registry.example.com/runtime/model'
     monkeypatch.setenv('AIUDITOR_RUNTIME_IMAGE_REPOSITORIES', '["'+repository+'"]')
     body = declaration()
-    del body['target']['runtime_image_digest']
-    body['target'][image_field] = repository + ':test'
+    body['target']['runtime_image_ref'] = repository + ':test'
     created = await client.post(INTERNAL, headers=service, json=body)
     assert created.status_code == 200
     accepted = created.json()
-    assert accepted['target']['runtime_image_digest'] == repository + ':test'
+    assert accepted['target']['runtime_image_ref'] == repository + ':test'
     canonical = {**body, 'target': accepted['target']}
     report = evidence(canonical)
     path = f"{INTERNAL}/{body['admission_id']}/sandbox"
     assert (await client.post(path, headers=service, json=report)).status_code == 200
     newer = dict(report)
-    newer['runtime_image'] = newer.pop('runtime_image_digest')
-    replay = await client.post(path, headers=service, json=newer)
+    newer['runtime_image_digest'] = newer.pop('runtime_image_ref')
+    assert (await client.post(path, headers=service, json=newer)).status_code == 422
+    replay = await client.post(path, headers=service, json=report)
     assert replay.status_code == 200 and replay.json()['status'] == 'hold'
     other = {**service, 'X-Tenant-ID': str(uuid.uuid4())}
-    assert (await client.post(path, headers=other, json=newer)).status_code == 404
+    assert (await client.post(path, headers=other, json=report)).status_code == 404

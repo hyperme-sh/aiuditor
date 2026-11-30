@@ -152,7 +152,7 @@ def sustained_report(tenant, **changes):
     sample.update(
         measurement_protocol="sustained-decode-v2",
         measurement={
-            "image_digest": "ghcr.io/example/runtime@sha256:" + "c" * 64,
+            "image_ref": "ghcr.io/example/runtime@sha256:" + "c" * 64,
             "decode_tokens": 64,
             "decode_elapsed_ms": 4000,
             "context_prompt_tokens": 16368,
@@ -201,13 +201,15 @@ async def test_sustained_measurement_keeps_legacy_report_and_projection(http_cli
     v1 = events["aiuditor.envelope.recorded.v1"]
     v2 = events["aiuditor.envelope.recorded.v2"]
     assert "measurement_protocol" not in v1 and "measurement" not in v1
-    assert v2["measurement"] == new_report["measurement"]
+    expected_event = dict(new_report["measurement"])
+    expected_event["image_digest"] = expected_event.pop("image_ref")
+    assert v2["measurement"] == expected_event
 
 
 @pytest.mark.parametrize("changes", [
     {"decode_tokens": 3}, {"decode_tokens": "64"}, {"decode_elapsed_ms": 0},
     {"decode_elapsed_ms": 5000}, {"context_generated_tokens": 15},
-    {"context_elapsed_ms": False}, {"image_digest": "ghcr.io/example/runtime:latest"},
+    {"context_elapsed_ms": False}, {"image_ref": "latest"}, {"image_digest": "ghcr.io/example/runtime:test"},
 ])
 async def test_sustained_report_refuses_inconsistent_or_legacy_samples(http_client, tenant_a, changes):
     value = sustained_report(tenant_a)
@@ -216,6 +218,18 @@ async def test_sustained_report_refuses_inconsistent_or_legacy_samples(http_clie
         "/api/v1/aiuditor/envelopes", **signed(value, purpose=SUSTAINED_PURPOSE),
     )
     assert result.status_code == 422
+
+
+async def test_tagged_measurement_is_published_and_keeps_its_canonical_key(http_client, tenant_a, app):
+    body = sustained_report(tenant_a)
+    body["measurement"]["image_ref"] = "ghcr.io/example/runtime:test"
+    report = await http_client.post("/api/v1/aiuditor/envelopes", **signed(body, purpose=SUSTAINED_PURPOSE))
+    assert report.status_code == 201, report.text
+    assert report.json()["measurement"]["image_ref"] == "ghcr.io/example/runtime:test"
+    assert "image_digest" not in report.json()["measurement"]
+    outbox = app.state.envelope_store.persist.rows["service_outbox"][str(tenant_a)]
+    event = next(iter(outbox.values()))
+    assert event["payload"]["measurement"]["image_digest"] == "ghcr.io/example/runtime:test"
 
 
 async def test_sustained_report_requires_fresh_job_identity_and_protocol_revision(http_client, tenant_a):

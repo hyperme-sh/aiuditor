@@ -22,6 +22,8 @@ from aiuditor_service.domain.models import (
     SustainedDecodeMeasurement,
 )
 
+from aiuditor_service.runtime_images import measurement_for_storage
+
 PURPOSE = b"aiuditor.lab-envelope.v1\n"
 SUSTAINED_PURPOSE = b"aiuditor.lab-envelope.v2\n"
 SERIES_PURPOSE = b"aiuditor.lab-envelope.v3\n"
@@ -71,6 +73,8 @@ class LabEnvelopeReport(BaseModel):
     def evidence_hash(self):
         # Transport time and CAS intent can change on retry; evidence cannot.
         value = self.model_dump(mode="json", exclude={"issued_at", "mode", "expected_revision"})
+        if "measurement" in value:
+            value["measurement"] = measurement_for_storage(value["measurement"])
         return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()).hexdigest()
 
 
@@ -256,7 +260,7 @@ def persist_report(persist, report, now):
                              if r["class_id"] == report.envelope.class_id and r["catalog_id"] == report.envelope.catalog_id
                              and r.get("measurement_protocol", LEGACY_MEASUREMENT_PROTOCOL) == protocol), None)
             row = _new_row(report, existing, now)
-            accepted = row.model_dump(mode="json")
+            accepted = row.dump_for_storage(mode="json")
             event_id, envelope = event_for(row)
             event_value = envelope.model_dump(mode="json")
             bucket[str(row.id)] = dump_for_persist(row)
@@ -300,6 +304,6 @@ def persist_report(persist, report, now):
             session.add(model(**values))
         session.add(AiuditorEnvelopeReport(tenant_id=report.tenant_id, origin=report.origin,
             job_id=report.job_id, payload_sha256=digest,
-            accepted_envelope=row.model_dump(mode="json"), received_at=now))
+            accepted_envelope=row.dump_for_storage(mode="json"), received_at=now))
         enqueue_event(session, row, replay=False)
         return row, True

@@ -236,7 +236,7 @@ def _plain(value: object) -> object:
 
 
 def dump_for_persist(obj: Any) -> dict[str, Any]:
-    data = obj.model_dump()
+    data = obj.dump_for_storage() if isinstance(obj, ClassEnvelope) else obj.model_dump()
     if isinstance(obj, Connection):
         data["pending_auditor_grant"] = obj.pending_auditor_grant
     for banned in _BANNED:

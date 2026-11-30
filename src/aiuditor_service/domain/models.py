@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from aiuditor_service.routing_contracts import RoutingPolicy
 from aiuditor_service.accounting_contracts import AccountingBinding
+from aiuditor_service.runtime_images import measurement_for_storage, observed_image_ref
 
 import uuid
 from datetime import datetime
@@ -16,7 +17,7 @@ from enum import StrEnum
 from typing import Self, Literal
 from urllib.parse import urlparse
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator, computed_field
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator, computed_field
 
 
 class ConnectionKind(StrEnum):
@@ -474,10 +475,13 @@ MeasurementProtocol = Literal["legacy-http-v1", "sustained-decode-v2", "sustaine
 class SustainedDecodeMeasurement(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
-    image_digest: str = Field(
-        pattern=r"^(?:[a-z0-9][a-z0-9._:/-]*@)?sha256:[a-f0-9]{64}$",
-        max_length=256,
-    )
+    image_ref: str = Field(max_length=256)
+
+    @field_validator("image_ref")
+    @classmethod
+    def checked_image_ref(cls, value: str) -> str:
+        return observed_image_ref(value, allow_bare_digest=True)
+
     decode_tokens: int = Field(ge=64, le=131072)
     decode_elapsed_ms: int = Field(gt=0, le=3_600_000)
     context_prompt_tokens: int = Field(gt=0, lt=131072)
@@ -495,9 +499,8 @@ class DecodeRepetition(BaseModel):
 class SustainedDecodeSeries(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
-    image_digest: str = Field(
-        pattern=r"^[a-z0-9][a-z0-9._:/-]*@sha256:[a-f0-9]{64}$", max_length=256,
-    )
+    image_ref: str = Field(max_length=256)
+    _checked_image_ref = field_validator("image_ref")(observed_image_ref)
     context_prompt_tokens: int = Field(ge=1, lt=131072)
     context_generated_tokens: int = Field(ge=16, le=16)
     context_elapsed_ms: int = Field(ge=1, le=180000)
@@ -563,6 +566,14 @@ class ClassEnvelope(BaseModel):
         default=None, exclude_if=lambda summary: summary is None,
     )
 
+    @field_validator("measurement", mode="before")
+    @classmethod
+    def stored_measurement(cls, value):
+        # Persisted measurements and events use the original key.
+        if isinstance(value, dict) and "image_digest" in value:
+            return {("image_ref" if key == "image_digest" else key): item for key, item in value.items()}
+        return value
+
     @model_validator(mode="after")
     def measurement_matches_protocol(self):
         expected = {
@@ -590,8 +601,14 @@ class ClassEnvelope(BaseModel):
         if self.report_sha256:
             return self.report_sha256
         import hashlib, json
-        data = self.model_dump(mode="json", exclude={"revision", "measurement_verified"})
+        data = self.dump_for_storage(mode="json", exclude={"revision", "measurement_verified"})
         return hashlib.sha256(json.dumps(data, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+    def dump_for_storage(self, **kwargs) -> dict:
+        data = self.model_dump(**kwargs)
+        if "measurement" in data:
+            data["measurement"] = measurement_for_storage(data["measurement"])
+        return data
 
     def to_event_payload(self) -> dict[str, object]:
         return {
@@ -614,7 +631,7 @@ class ClassEnvelope(BaseModel):
         return {
             **self.to_event_payload(),
             "measurement_protocol": self.measurement_protocol,
-            "measurement": self.measurement.model_dump(mode="json"),
+            "measurement": measurement_for_storage(self.measurement.model_dump(mode="json")),
             **({"measurement_summary": self.measurement_summary} if self.measurement_summary is not None else {}),
         }
 

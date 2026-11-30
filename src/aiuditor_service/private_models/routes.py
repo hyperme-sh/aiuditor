@@ -147,15 +147,22 @@ async def admission(session, tenant, admission_id):
     return row
 
 
+def admission_image_to_wire(value):
+    if value is None:
+        return None
+    return {("runtime_image_ref" if key == "runtime_image_digest" else key): item
+            for key, item in value.items()}
+
+
 def view(row):
     return {
         "admission_id": row.id,
-        "target": row.target,
+        "target": admission_image_to_wire(row.target),
         "target_sha256": row.target_sha256,
         "lab_job_id": row.lab_job_id,
         "lab_device_id": row.lab_device_id,
         "status": row.status,
-        "evidence": row.evidence,
+        "evidence": admission_image_to_wire(row.evidence),
         "audit": row.audit,
         "created_at": row.created_at,
     }
@@ -175,7 +182,7 @@ async def create(request: Request, response: Response, body: AdmissionCreate):
             {"key": f"private-admission:{tenant}:{body.admission_id}"},
         )
         existing = await session.get(AiuditorPrivateModelAdmission, body.admission_id)
-        target = body.target.model_dump(mode="json")
+        target = body.target.model_dump(mode="json", by_alias=True)
         if existing is not None:
             if (
                 existing.tenant_id != tenant
@@ -225,7 +232,7 @@ async def sandbox(
             body.observed_class_id,
             body.file_sha256,
             body.backend,
-            body.runtime_image_digest,
+            body.runtime_image_ref,
             body.configuration_sha256,
         ) != (
             row.target_sha256,
@@ -240,7 +247,7 @@ async def sandbox(
             raise HTTPException(
                 409, "Sandbox evidence does not match the complete scoped target"
             )
-        evidence = body.model_dump(mode="json")
+        evidence = body.model_dump(mode="json", by_alias=True)
         if row.evidence is not None:
             if row.evidence != evidence:
                 raise HTTPException(409, "Sandbox evidence already recorded")

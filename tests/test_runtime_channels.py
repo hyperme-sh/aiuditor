@@ -1,4 +1,4 @@
-"""Shared runtime channels and compatible admission wire shapes."""
+"""Shared runtime channels and admission wire and stored hash shapes."""
 import hashlib
 import json
 from pathlib import Path
@@ -26,12 +26,14 @@ def target(**images):
                 inspection_sha256='b'*64, file_sha256='c'*64, size_bytes=10, license='MIT', **images)
 
 
-@pytest.mark.parametrize('field', ['runtime_image', 'runtime_image_digest'])
 @pytest.mark.parametrize('image', VECTORS['accepted'])
-def test_new_and_old_plane_shape_preserve_channel(field, image):
-    value = AdmissionTarget.model_validate(target(**{field: image}))
-    assert value.runtime_image_digest == image
-    assert value.model_dump()['runtime_image_digest'] == image
+def test_plane_wire_shape_preserves_channel_and_canonical_key(image):
+    value = AdmissionTarget.model_validate(target(runtime_image_ref=image))
+    assert value.runtime_image_ref == image
+    assert value.model_dump()["runtime_image_ref"] == image
+    stored = value.model_dump(mode="json", by_alias=True)
+    assert stored["runtime_image_digest"] == image
+    assert "runtime_image_ref" not in stored
 
 
 @pytest.mark.parametrize('image', VECTORS['rejected'])
@@ -39,36 +41,38 @@ def test_new_reference_reuses_shared_refusals(image):
     with pytest.raises(ValueError):
         service_channels.reference(image, REPOSITORY)
     with pytest.raises(ValidationError):
-        AdmissionTarget.model_validate(target(runtime_image=image))
+        AdmissionTarget.model_validate(target(runtime_image_ref=image))
 
 
-@pytest.mark.parametrize('field', ['runtime_image', 'runtime_image_digest'])
-def test_unapproved_channel_is_refused_in_both_shapes(field):
+def test_unapproved_channel_is_refused():
     with pytest.raises(ValidationError):
-        AdmissionTarget.model_validate(target(**{field: 'evil.test/runtime:test'}))
+        AdmissionTarget.model_validate(target(runtime_image_ref='evil.test/runtime:test'))
 
 
 def test_old_immutable_target_is_preserved_without_new_channel_policy(monkeypatch):
     monkeypatch.delenv('AIUDITOR_RUNTIME_IMAGE_REPOSITORIES', raising=False)
     image = 'registry.example.com/runtime/model@sha256:'+'d'*64
-    assert AdmissionTarget.model_validate(target(runtime_image_digest=image)).runtime_image_digest == image
+    assert AdmissionTarget.model_validate(target(runtime_image_ref=image)).runtime_image_ref == image
     with pytest.raises(ValidationError):
-        AdmissionTarget.model_validate(target(runtime_image=REPOSITORY+':test'))
+        AdmissionTarget.model_validate(target(runtime_image_ref=REPOSITORY+':test'))
 
 
 def test_ambiguous_or_missing_image_is_refused():
-    for images in ({}, {'runtime_image': REPOSITORY+':test', 'runtime_image_digest': REPOSITORY+':test'}):
+    for images in ({}, {"runtime_image": REPOSITORY + ":test"}, {"runtime_image_digest": REPOSITORY + ":test"},
+                   {"runtime_image_ref": REPOSITORY + ":test", "runtime_image_digest": REPOSITORY + ":test"}):
         with pytest.raises(ValidationError):
             AdmissionTarget.model_validate(target(**images))
 
 
-def test_independent_host_report_shapes_normalize_to_same_contract():
+def test_sandbox_report_uses_the_new_wire_field():
     report = dict(target_sha256='a'*64, lab_job_id=uuid.uuid4(), lab_device_id=uuid.uuid4(),
                   observed_class_id='agx-large', file_sha256='b'*64, backend='cuda-jetson',
                   configuration_sha256='c'*64, soak_passed=True, egress_ok=True, egress_reason='isolated')
-    old = SandboxEvidence.model_validate(dict(report, runtime_image_digest=REPOSITORY+':test'))
-    new = SandboxEvidence.model_validate(dict(report, runtime_image=REPOSITORY+':test'))
-    assert old.model_dump() == new.model_dump()
+    wire = SandboxEvidence.model_validate(dict(report, runtime_image_ref=REPOSITORY + ":test"))
+    assert wire.model_dump()["runtime_image_ref"] == REPOSITORY + ":test"
+    assert wire.model_dump(by_alias=True)["runtime_image_digest"] == REPOSITORY + ":test"
+    with pytest.raises(ValidationError):
+        SandboxEvidence.model_validate(dict(report, runtime_image_digest=REPOSITORY + ":test"))
 
 
 def test_shared_source_binding():
@@ -82,4 +86,4 @@ def test_shared_source_binding():
 def test_invalid_repository_policy_fails_closed(monkeypatch, policy):
     monkeypatch.setenv('AIUDITOR_RUNTIME_IMAGE_REPOSITORIES', policy)
     with pytest.raises(ValidationError):
-        AdmissionTarget.model_validate(target(runtime_image=REPOSITORY+':test'))
+        AdmissionTarget.model_validate(target(runtime_image_ref=REPOSITORY+':test'))
