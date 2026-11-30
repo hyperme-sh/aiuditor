@@ -7,10 +7,7 @@ from aiuditor_service.service_channels import document, reference
 LEGACY = re.compile(r'[a-z0-9][a-z0-9._:/-]*@sha256:[0-9a-f]{64}')
 
 
-def runtime_image(value, *, legacy=False):
-    # Reviewed historical targets may still identify immutable images.
-    if legacy and isinstance(value, str) and LEGACY.fullmatch(value):
-        return value
+def runtime_image(value):
     raw = os.environ.get('AIUDITOR_RUNTIME_IMAGE_REPOSITORIES', '[]')
     if len(raw) > 65536:
         raise ValueError('Runtime repository policy is unavailable')

@@ -1,6 +1,7 @@
 """Scoped admission has no public promotion and requires a live human approver."""
 
 import asyncio
+import json
 import uuid
 
 import httpx
@@ -22,6 +23,7 @@ pytest_plugins = ["machine_postgres"]
 pytestmark = pytest.mark.integration
 INTERNAL = "/api/v1/aiuditor/internal/private-model-admissions"
 HUMAN = "/api/v1/aiuditor/private-model-admissions"
+REPOSITORY = "registry.example.com/runtime/model"
 
 
 @pytest.fixture
@@ -29,6 +31,7 @@ async def plane(async_engine, monkeypatch, legacy_directory):
     maker = async_sessionmaker(async_engine, expire_on_commit=False)
     monkeypatch.setattr(routes, "get_session_maker", lambda: maker)
     monkeypatch.setenv("AIUDITOR_MODEL_ADMISSION_TOKEN", "a" * 32)
+    monkeypatch.setenv("AIUDITOR_RUNTIME_IMAGE_REPOSITORIES", json.dumps([REPOSITORY]))
     app = FastAPI()
     # Exercise the real middleware: the new purpose token is scoped to these
     # internal routes, while human routes still require normal tenant binding.
@@ -95,8 +98,7 @@ def declaration():
             "class_id": "agx-large",
             "backend": "cuda-jetson",
             "runtime": "nvidia",
-            "runtime_image_ref": "registry.example.com/runtime/model@sha256:"
-            + "c" * 64,
+            "runtime_image_ref": REPOSITORY + ":test",
             "configuration": configuration,
             "configuration_sha256": canonical_hash(configuration),
             "manifest_sha256": "a" * 64,
@@ -292,16 +294,13 @@ async def test_password_authenticated_nonhuman_cannot_resolve_admission(plane, a
     assert response.status_code == 403
 
 
-async def test_audchannel_preserves_host_report_and_tenant_refusal(plane, monkeypatch):
+async def test_audchannel_preserves_host_report_and_tenant_refusal(plane):
     client, _, tenant, service = plane
-    repository = 'registry.example.com/runtime/model'
-    monkeypatch.setenv('AIUDITOR_RUNTIME_IMAGE_REPOSITORIES', '["'+repository+'"]')
     body = declaration()
-    body['target']['runtime_image_ref'] = repository + ':test'
     created = await client.post(INTERNAL, headers=service, json=body)
     assert created.status_code == 200
     accepted = created.json()
-    assert accepted['target']['runtime_image_ref'] == repository + ':test'
+    assert accepted['target']['runtime_image_ref'] == REPOSITORY + ':test'
     canonical = {**body, 'target': accepted['target']}
     report = evidence(canonical)
     path = f"{INTERNAL}/{body['admission_id']}/sandbox"

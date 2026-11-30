@@ -45,7 +45,7 @@ class AdmissionTarget(BaseModel):
     @field_validator("runtime_image_ref")
     @classmethod
     def image_reference(cls, value):
-        return runtime_image(value, legacy=True)
+        return runtime_image(value)
 
     @model_validator(mode="after")
     def reviewed_configuration(self):

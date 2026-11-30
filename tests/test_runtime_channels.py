@@ -49,12 +49,19 @@ def test_unapproved_channel_is_refused():
         AdmissionTarget.model_validate(target(runtime_image_ref='evil.test/runtime:test'))
 
 
-def test_old_immutable_target_is_preserved_without_new_channel_policy(monkeypatch):
-    monkeypatch.delenv('AIUDITOR_RUNTIME_IMAGE_REPOSITORIES', raising=False)
-    image = 'registry.example.com/runtime/model@sha256:'+'d'*64
-    assert AdmissionTarget.model_validate(target(runtime_image_ref=image)).runtime_image_ref == image
+def test_stored_immutable_target_is_readable_without_accepting_it_for_new_admissions(monkeypatch):
+    from aiuditor_service.private_models.routes import admission_image_to_wire
+
+    monkeypatch.delenv("AIUDITOR_RUNTIME_IMAGE_REPOSITORIES", raising=False)
+    image = "registry.example.com/runtime/model@sha256:" + "d" * 64
+    stored = target(runtime_image_digest=image)
+    wire = admission_image_to_wire(stored)
+    assert wire["runtime_image_ref"] == stored["runtime_image_digest"] == image
+    assert "runtime_image_digest" not in wire
     with pytest.raises(ValidationError):
-        AdmissionTarget.model_validate(target(runtime_image_ref=REPOSITORY+':test'))
+        AdmissionTarget.model_validate(wire)
+    with pytest.raises(ValidationError):
+        AdmissionTarget.model_validate(target(runtime_image_ref=REPOSITORY + ":test"))
 
 
 def test_ambiguous_or_missing_image_is_refused():
