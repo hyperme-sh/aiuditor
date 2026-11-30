@@ -9,6 +9,8 @@ concurrency:
   cancel-in-progress: false
 jobs:
   container:
+    outputs:
+      digest: ${{ steps.registry.outputs.digest }}
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 25
@@ -36,6 +38,7 @@ jobs:
           echo "QUALIFIED_REF=$image" >> "$GITHUB_ENV"
           echo "QUALIFIED_ID=$(docker image inspect "$image" --format '{{.Id}}')" >> "$GITHUB_ENV"
       - name: Advance moving TEST channel from qualified current main
+        id: registry
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
@@ -54,7 +57,12 @@ jobs:
           trap 'docker image rm "$channel" >/dev/null 2>&1 || true; rm -rf -- "$DOCKER_CONFIG"' EXIT
           printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
           docker tag "$QUALIFIED_ID" "$channel"
-          docker push "$channel"
+          pushed=$(docker push "$channel")
+          printf '%s\n' "$pushed"
+          digest=$(awk '/digest: sha256:/ {print $3}' <<< "$pushed")
+          [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+          [[ "$(docker buildx imagetools inspect "$channel" --format '{{printf "%s" .Manifest.Digest}}')" == "$digest" ]]
+          printf 'digest=%s\n' "$digest" >> "$GITHUB_OUTPUT"
           docker pull "$channel"
           test "$(docker image inspect "$channel" --format '{{.Id}}')" = "$QUALIFIED_ID"
           echo "$channel tracks qualified main $GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
@@ -63,3 +71,15 @@ jobs:
       - name: Remove job-local container tag
         if: always()
         run: docker image rm "aiuditor:ci-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" >/dev/null 2>&1 || true
+
+  acr-qualification:
+    name: Qualified OCI ${{ needs.container.outputs.digest }}
+    needs: container
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.container.outputs.digest != ''
+    permissions: {}
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Confirm the qualified manifest identifier
+        env:
+          DIGEST: ${{ needs.container.outputs.digest }}
+        run: '[[ "$DIGEST" =~ ^sha256:[a-f0-9]{64}$ ]]'

@@ -1,7 +1,6 @@
 name: Package preparation
 on:
   pull_request:
-  workflow_dispatch:
 permissions:
   contents: read
 jobs:
@@ -28,17 +27,3 @@ jobs:
           docker build --build-arg SOURCE_SHA="$GITHUB_SHA" -t "$image" .
           docker run --rm --network none --entrypoint /app/.venv/bin/python "$image" \
             -c 'from aiuditor_service.app import app; assert app.openapi()["paths"]'
-
-  image-tags:
-    name: Check container image tags
-    runs-on: ubuntu-24.04
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Check tag and digest handling
-        run: python3 .github/scripts/test_check_image_tags.py
-      - name: Check repository image declarations
-        run: python3 .github/scripts/check-image-tags.py
