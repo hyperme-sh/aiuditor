@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from contextlib import asynccontextmanager
 
 import httpx
@@ -37,7 +37,7 @@ from aiuditor_service.role import (
 from aiuditor_service.store import ContractStore
 from conftest import tenant_session_headers
 
-_UNTIL = datetime(2026, 12, 1, tzinfo=UTC)
+_UNTIL = datetime.now(UTC) + timedelta(days=30)
 
 
 def test_default_role_is_global_market():

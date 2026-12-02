@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
@@ -28,7 +28,7 @@ from aiuditor_service.violations import (
 from aiuditor_service.hypermesh import HostView
 from conftest import FYBER_AGX_DEVICE_ID
 
-_UNTIL = datetime(2026, 12, 1, tzinfo=UTC)
+_UNTIL = datetime.now(UTC) + timedelta(days=30)
 
 
 def _signed(
