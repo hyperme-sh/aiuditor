@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from fastapi import HTTPException
@@ -36,7 +36,7 @@ from aiuditor_service.events import (
 from aiuditor_service.store import ContractStore
 from conftest import tenant_session_headers
 
-_UNTIL = datetime(2026, 12, 1, tzinfo=UTC)
+_UNTIL = datetime.now(UTC) + timedelta(days=30)
 
 
 def _draft(**overrides) -> ContractCreate:
@@ -471,7 +471,7 @@ def test_named_checkout_contract_requires_matching_parties_and_live_signature():
     assert fulfill_checkout_contract(store, tenant, good).id == row.id
     assert fulfill_checkout_contract(store, tenant, good).id == row.id
     with pytest.raises(HTTPException):
-        fulfill_checkout_contract(store, tenant, good, now=datetime(2027, 1, 1, tzinfo=UTC))
+        fulfill_checkout_contract(store, tenant, good, now=row.until + timedelta(seconds=1))
 
 
 @pytest.mark.asyncio
