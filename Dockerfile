@@ -1,5 +1,7 @@
 # syntax=docker/dockerfile:1
-FROM python:3.13-alpine AS builder
+FROM python:3.15-alpine AS builder
+# Build locked native dependencies when a wheel for this Python minor is unavailable.
+RUN apk add --no-cache gcc make musl-dev
 COPY --from=ghcr.io/astral-sh/uv:0.11.26 /uv /usr/local/bin/uv
 WORKDIR /app
 ENV UV_HTTP_TIMEOUT=120
@@ -9,7 +11,7 @@ COPY src src
 RUN uv sync --frozen --no-dev --no-editable
 RUN rm -rf /app/.venv/share/jupyter
 RUN --network=none .venv/bin/python -c "import aiuditor_service.app"
-FROM python:3.13-alpine
+FROM python:3.15-alpine
 WORKDIR /app
 COPY --from=builder /app/.venv /app/.venv
 COPY docker-entrypoint.sh /docker-entrypoint.sh
