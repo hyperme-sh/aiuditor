@@ -11,9 +11,10 @@ integration remains in scheduled CI; failures become new issues rather than
 holding implemented issues open. Development checks require no prior release.
 
 PR checks use read-only permissions. All jobs use GitHub-hosted runners. Merged main builds validate
-source/package contracts and the runtime container, then publish the moving
+source/package contracts and the Linux AMD64 and ARM64 runtime images, then
+publish both tested manifests in one index under the moving
 `ghcr.io/hyperme-sh/aiuditor/runtime:test` channel. Only that main workflow has
-registry write permission. The publication step verifies the tested image and
+registry write permission. The publication step verifies the local index and
 current main revision before updating TEST. Source revision and image identity
 are diagnostic checks, not pins imposed on deployed services or their peers.
 
@@ -50,5 +51,5 @@ neither. Private operational documentation remains in the operator repository.
 
 The existing GHCR runtime package is public. Subsequent pushes of `runtime:test`
 remain in that public package; creating a differently named package requires its
-own visibility configuration. CI checks anonymous manifest access after each
-publication, independently of its authenticated publisher credentials.
+own visibility configuration. CI checks access to the published index and both
+verified platform manifests using an anonymous token after each publication.

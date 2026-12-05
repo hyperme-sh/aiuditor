@@ -24,19 +24,27 @@ docker() {
 }
 '''
 with tempfile.TemporaryDirectory() as directory:
-    for name, latest, revision, image_id, success, pushed in [
-        ('superseded', 'b'*40, 'a'*40, 'sha256:'+'c'*64, True, False),
-        ('current-qualified', 'a'*40, 'a'*40, 'sha256:'+'c'*64, True, True),
-        ('wrong-revision', 'a'*40, 'b'*40, 'sha256:'+'c'*64, False, False),
-        ('wrong-config', 'a'*40, 'a'*40, 'sha256:'+'d'*64, False, False),
+    main = 'a' * 40
+    other = 'b' * 40
+    qualified = 'sha256:' + 'c' * 64
+    unexpected = 'sha256:' + 'd' * 64
+    for name, latest, revision, image_id, push_digest, success, pushed in [
+        ('superseded', other, main, qualified, qualified, True, False),
+        ('current-qualified', main, main, qualified, qualified, True, True),
+        ('wrong-revision', main, other, qualified, qualified, False, False),
+        ('wrong-local-index', main, main, unexpected, qualified, False, False),
+        ('wrong-pushed-index', main, main, qualified, unexpected, False, True),
     ]:
         calls = Path(directory)/('calls-'+name)
+        output = Path(directory)/('output-'+name)
         result = subprocess.run(['bash','-euo','pipefail','-c',channel_fake+channel_block],
             env=dict(os.environ,LATEST_HEAD=latest,IMAGE_REVISION=revision,IMAGE_ID=image_id,
-                     GITHUB_SHA='a'*40,GITHUB_REPOSITORY='example/plane',QUALIFIED_REF='plane:ci-1-1',
-                     QUALIFIED_ID='sha256:'+'c'*64,RUNNER_TEMP=directory,GH_TOKEN='fixture-only',
-                     GITHUB_ACTOR='fixture',PUSH_DIGEST='sha256:'+'e'*64,GITHUB_OUTPUT=str(Path(directory)/'output'),GITHUB_STEP_SUMMARY=str(Path(directory)/'summary'),CALLS=str(calls)),
+                     GITHUB_SHA=main,GITHUB_REPOSITORY='example/aiuditor',QUALIFIED_REF='aiuditor:ci-1-1',
+                     QUALIFIED_ID=qualified,RUNNER_TEMP=directory,GH_TOKEN='fixture-only',
+                     GITHUB_ACTOR='fixture',PUSH_DIGEST=push_digest,GITHUB_OUTPUT=str(output),
+                     GITHUB_STEP_SUMMARY=str(Path(directory)/'summary'),CALLS=str(calls)),
             cwd=directory,capture_output=True,text=True)
         assert (result.returncode==0)==success,(name,result.stderr)
-        assert calls.exists()==pushed,name
-print('Moving TEST channel passed current/stale/source/config cases')
+        assert calls.exists()==pushed,(name,result.stdout,result.stderr)
+        assert output.exists() == (success and pushed), name
+print('Moving TEST channel passed current, stale, source and index identity cases')
