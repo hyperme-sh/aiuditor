@@ -150,7 +150,8 @@ applies the installed owner schema and marketplace tenancy provisioning before
 starting the service. Supply runtime database and service configuration separately.
 The build imports the application with networking disabled. PRs run package and
 owner-contract checks without registry write access. Main builds check the runtime
-container and push the same image to `ghcr.io/hyperme-sh/aiuditor/runtime:test`.
+container on Linux AMD64 and ARM64 and publish both checked images under
+`ghcr.io/hyperme-sh/aiuditor/runtime:test`.
 Deployments follow this moving channel without version or digest pins. No stable
 promotion is implied. Existing-database adoption still requires schema compatibility.
 
@@ -238,9 +239,11 @@ existing authenticated tenant-session `operator:program` authority.
 
 ### Container distribution
 
-Merged main builds publish `ghcr.io/hyperme-sh/aiuditor/runtime:test`. This moving
-TEST channel tracks the latest validated main build; consumers do not pin a
-version or digest. The image reports its source revision for diagnostics.
+Merged main builds publish an image index at
+`ghcr.io/hyperme-sh/aiuditor/runtime:test` for `linux/amd64` and `linux/arm64`.
+The moving TEST tag tracks the latest validated main build. Consumers use the
+same tag on both architectures. Each image reports its source revision for
+diagnostics.
 PR checks are read-only. All jobs use GitHub-hosted runners. Only the merged-main container workflow
 can push to GHCR. It verifies the built image and skips superseded source heads.
 No Actions artifacts, package bundles or test prereleases are published. Package
