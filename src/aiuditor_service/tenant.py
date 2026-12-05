@@ -7,12 +7,13 @@ Keycloak tokens cannot pick a tenant by header. Site inbox stays /api/v1/auditor
 
 from __future__ import annotations
 
+import hmac
 import uuid
-import hashlib
 from copy import deepcopy
 from typing import Any
 
 from fastapi import HTTPException, Request
+from pydantic import SecretBytes
 
 HEADER_REQUIRED = "X-Tenant-ID header is required"
 INVALID_HEADER = "Invalid X-Tenant-ID"
@@ -47,14 +48,15 @@ def verified_credential_claims(request: Request, kind: str, decoder) -> dict[str
     secret = bearer_secret(request)
     if not secret:
         return None
-    cache = getattr(request.state, "_aiuditor_verified_credentials", None)
-    if cache is None:
-        cache = {}
-        request.state._aiuditor_verified_credentials = cache
-    key = (kind, hashlib.sha256(secret.encode()).hexdigest())
-    if key not in cache:
-        cache[key] = decoder(secret)
-    return deepcopy(cache[key])
+    presented = secret.encode()
+    entry = getattr(request.state, "_aiuditor_verified_credentials", None)
+    if entry is None or not hmac.compare_digest(entry[0].get_secret_value(), presented):
+        entry = (SecretBytes(presented), {})
+        request.state._aiuditor_verified_credentials = entry
+    _, cache = entry
+    if kind not in cache:
+        cache[kind] = decoder(secret)
+    return deepcopy(cache[kind])
 
 
 def _header_tenant(request: Request) -> uuid.UUID | None:
