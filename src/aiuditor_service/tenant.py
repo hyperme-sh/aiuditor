@@ -7,8 +7,9 @@ Keycloak tokens cannot pick a tenant by header. Site inbox stays /api/v1/auditor
 
 from __future__ import annotations
 
+import hmac
+import secrets
 import uuid
-import hashlib
 from copy import deepcopy
 from typing import Any
 
@@ -22,6 +23,7 @@ BOUND_JWT_REQUIRED = "tenant-session JWT or purpose=service exchange JWT require
 AUDITOR_ACTOR_REQUIRED = (
     "tenant-session JWT or purpose=ir or purpose=service exchange required"
 )
+_CREDENTIAL_CACHE_KEY = secrets.token_bytes(32)
 _AUDITOR_EXCHANGE_PURPOSES = frozenset({"ir", "service"})
 
 TENANT_CLAIM = "https://spanopticon.dev/tenant_id"
@@ -51,7 +53,7 @@ def verified_credential_claims(request: Request, kind: str, decoder) -> dict[str
     if cache is None:
         cache = {}
         request.state._aiuditor_verified_credentials = cache
-    key = (kind, hashlib.sha256(secret.encode()).hexdigest())
+    key = (kind, hmac.digest(_CREDENTIAL_CACHE_KEY, secret.encode(), "sha256"))
     if key not in cache:
         cache[key] = decoder(secret)
     return deepcopy(cache[key])
