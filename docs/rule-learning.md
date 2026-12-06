@@ -79,11 +79,13 @@ authorized AIuditor policy: review its cited traces into these records. Do not
 import its `--bodies` output or treat an AIuditor denial as permission to bypass
 AIuditor. A negative/sparse evaluation leaves a candidate inactive.
 
-Generate a private proposal (output is created with mode 0600, never overwritten):
+Run the command from a private working directory that contains the feedback
+and the destination. Generate a private proposal (output uses mode 0600):
 
 ```sh
+cd /private
 python -m aiuditor_service.rules.learning --tenant "$TENANT_ID" \
-  --feedback /private/reviews.jsonl --output /private/proposal.json
+  --feedback reviews.jsonl --output proposal.json
 ```
 
 Inspect the candidate and evaluation in that private environment. The operator
@@ -91,7 +93,7 @@ can explicitly activate from the same reviewed feedback:
 
 ```sh
 python -m aiuditor_service.rules.learning --tenant "$TENANT_ID" \
-  --feedback /private/reviews.jsonl --activate-directory /private/active-rules
+  --feedback reviews.jsonl --activate-directory active-rules
 ```
 
 Use a regular feedback file and a real activation directory owned and writable

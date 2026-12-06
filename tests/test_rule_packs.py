@@ -1,12 +1,14 @@
 import hashlib
 import json
 import os
+import sys
 import uuid
 from pathlib import Path
 import pytest
 from fastapi import HTTPException
 from pydantic import ValidationError
 from aiuditor_service.rules import RulePack, constraints, public_pack
+from aiuditor_service.rules import learning
 from aiuditor_service.rules.learning import Feedback, propose, activate, read_feedback
 
 
@@ -106,6 +108,51 @@ def test_feedback_requires_a_regular_file(tmp_path):
     os.mkfifo(fifo)
     with pytest.raises(ValueError, match='regular file'):
         read_feedback(fifo)
+
+
+@pytest.mark.parametrize('argument', ['--feedback', '--output', '--activate-directory'])
+def test_learning_cli_refuses_paths_outside_private_workspace(tmp_path, monkeypatch, argument):
+    tenant = uuid.uuid4()
+    rows = '\n'.join(row.model_dump_json() for row in feedback(tenant))
+    workspace = tmp_path / 'workspace'
+    workspace.mkdir()
+    (workspace / 'reviews.jsonl').write_text(rows)
+    outside = tmp_path / 'outside'
+    outside.mkdir()
+    (outside / 'reviews.jsonl').write_text(rows)
+    (outside / 'rules').mkdir()
+    (workspace / 'linked').symlink_to(outside, target_is_directory=True)
+    monkeypatch.chdir(workspace)
+    destination = '--activate-directory' if argument == '--activate-directory' else '--output'
+    argv = ['learning', '--tenant', str(tenant), '--feedback', 'reviews.jsonl', destination, 'proposal.json']
+    argv[argv.index(argument) + 1] = {
+        '--feedback': 'linked/reviews.jsonl',
+        '--output': 'linked/proposal.json',
+        '--activate-directory': 'linked/rules',
+    }[argument]
+    monkeypatch.setattr(sys, 'argv', argv)
+
+    with pytest.raises(SystemExit) as error:
+        learning.main()
+    assert error.value.code == 2
+    assert not (workspace / 'proposal.json').exists()
+    assert not (outside / 'proposal.json').exists()
+    assert not list((outside / 'rules').iterdir())
+
+
+def test_learning_cli_writes_a_proposal_inside_private_workspace(tmp_path, monkeypatch):
+    tenant = uuid.uuid4()
+    source = tmp_path / 'reviews.jsonl'
+    source.write_text('\n'.join(row.model_dump_json() for row in feedback(tenant)))
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(sys, 'argv', [
+        'learning', '--tenant', str(tenant), '--feedback', source.name, '--output', 'proposal.json',
+    ])
+
+    learning.main()
+
+    proposal = json.loads((tmp_path / 'proposal.json').read_text())
+    assert proposal['tenant_id'] == str(tenant)
 
 
 @pytest.mark.parametrize('bad',['dream-validation','duplicate','foreign','negative','sparse'])

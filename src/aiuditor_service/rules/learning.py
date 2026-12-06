@@ -11,6 +11,7 @@ import stat
 import uuid
 from collections import defaultdict
 from contextlib import suppress
+from pathlib import Path
 from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field
 from . import Rule, RulePack
@@ -169,6 +170,17 @@ def _install_rules(candidate, tenant_id, directory_fd):
         return pack
 
 
+def _workspace_path(value):
+    workspace = Path.cwd()
+    path = Path(value)
+    if not path.name or '..' in path.parts:
+        raise ValueError('Path must stay inside the private working directory')
+    parent = (workspace / path).parent.resolve(strict=True)
+    if not parent.is_relative_to(workspace):
+        raise ValueError('Path must stay inside the private working directory')
+    return parent / path.name
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--feedback',required=True)
@@ -177,15 +189,16 @@ def main():
     parser.add_argument('--activate-directory',help='Explicitly install validated additive private rules')
     args = parser.parse_args()
     try:
-        rows = read_feedback(args.feedback)
         if bool(args.output) == bool(args.activate_directory):
             raise ValueError('Choose one output mode')
+        destination = _workspace_path(args.activate_directory or args.output)
+        rows = read_feedback(_workspace_path(args.feedback))
         if args.activate_directory:
-            activate(rows,args.tenant,args.activate_directory)
+            activate(rows,args.tenant,destination)
             return
         proposal = propose(rows,args.tenant)
         # Never overwrite an active rule file or expose private output via default umask.
-        fd = os.open(args.output,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)
+        fd = os.open(destination,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)
         with os.fdopen(fd,'w') as target:
             json.dump(proposal,target,sort_keys=True,indent=2)
             target.write('\n')
