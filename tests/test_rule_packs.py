@@ -1,12 +1,15 @@
 import hashlib
 import json
+import os
+import sys
 import uuid
 from pathlib import Path
 import pytest
 from fastapi import HTTPException
 from pydantic import ValidationError
 from aiuditor_service.rules import RulePack, constraints, public_pack
-from aiuditor_service.rules.learning import Feedback, propose, activate
+from aiuditor_service.rules import learning
+from aiuditor_service.rules.learning import Feedback, propose, activate, read_feedback
 
 
 def feedback(tenant, *, validation=10, reward=1, action='hold'):
@@ -61,6 +64,95 @@ def test_proposals_are_inert_and_activation_is_additive_and_idempotent(tmp_path)
     with pytest.raises(ValueError,match='replace'):
         activate(feedback(tenant,action='deny'),tenant,tmp_path)
     assert path.read_bytes()==before
+
+
+@pytest.mark.parametrize('entry', ['pack', 'lock', 'directory'])
+def test_activation_requires_real_rule_directory_and_files(tmp_path, entry):
+    tenant = uuid.uuid4()
+    directory = tmp_path / 'rules'
+    outside = tmp_path / 'different-rules'
+    outside.mkdir()
+    marker = outside / 'marker'
+    marker.write_text('sentinel')
+    if entry == 'directory':
+        directory.symlink_to(outside, target_is_directory=True)
+    else:
+        directory.mkdir()
+        suffix = 'json' if entry == 'pack' else 'lock'
+        (directory / f'{tenant}.{suffix}').symlink_to(marker)
+
+    with pytest.raises(OSError):
+        activate(feedback(tenant), tenant, directory)
+
+    assert list(outside.iterdir()) == [marker]
+    assert marker.read_text() == 'sentinel'
+
+
+def test_activation_rejects_a_group_writable_directory(tmp_path):
+    tenant = uuid.uuid4()
+    tmp_path.chmod(0o770)
+    with pytest.raises(ValueError, match='writable only by its owner'):
+        activate(feedback(tenant), tenant, tmp_path)
+    assert not list(tmp_path.iterdir())
+
+
+def test_feedback_requires_a_regular_file(tmp_path):
+    source = tmp_path / 'reviews.jsonl'
+    source.write_text(feedback(uuid.uuid4())[0].model_dump_json() + '\n')
+    assert len(read_feedback(source)) == 1
+    alias = tmp_path / 'linked-reviews.jsonl'
+    alias.symlink_to(source)
+    with pytest.raises(OSError):
+        read_feedback(alias)
+    fifo = tmp_path / 'review-stream'
+    os.mkfifo(fifo)
+    with pytest.raises(ValueError, match='regular file'):
+        read_feedback(fifo)
+
+
+@pytest.mark.parametrize('argument', ['--feedback', '--output', '--activate-directory'])
+def test_learning_cli_refuses_paths_outside_private_workspace(tmp_path, monkeypatch, argument):
+    tenant = uuid.uuid4()
+    rows = '\n'.join(row.model_dump_json() for row in feedback(tenant))
+    workspace = tmp_path / 'workspace'
+    workspace.mkdir()
+    (workspace / 'reviews.jsonl').write_text(rows)
+    outside = tmp_path / 'outside'
+    outside.mkdir()
+    (outside / 'reviews.jsonl').write_text(rows)
+    (outside / 'rules').mkdir()
+    (workspace / 'linked').symlink_to(outside, target_is_directory=True)
+    monkeypatch.chdir(workspace)
+    destination = '--activate-directory' if argument == '--activate-directory' else '--output'
+    argv = ['learning', '--tenant', str(tenant), '--feedback', 'reviews.jsonl', destination, 'proposal.json']
+    argv[argv.index(argument) + 1] = {
+        '--feedback': 'linked/reviews.jsonl',
+        '--output': 'linked/proposal.json',
+        '--activate-directory': 'linked/rules',
+    }[argument]
+    monkeypatch.setattr(sys, 'argv', argv)
+
+    with pytest.raises(SystemExit) as error:
+        learning.main()
+    assert error.value.code == 2
+    assert not (workspace / 'proposal.json').exists()
+    assert not (outside / 'proposal.json').exists()
+    assert not list((outside / 'rules').iterdir())
+
+
+def test_learning_cli_writes_a_proposal_inside_private_workspace(tmp_path, monkeypatch):
+    tenant = uuid.uuid4()
+    source = tmp_path / 'reviews.jsonl'
+    source.write_text('\n'.join(row.model_dump_json() for row in feedback(tenant)))
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(sys, 'argv', [
+        'learning', '--tenant', str(tenant), '--feedback', source.name, '--output', 'proposal.json',
+    ])
+
+    learning.main()
+
+    proposal = json.loads((tmp_path / 'proposal.json').read_text())
+    assert proposal['tenant_id'] == str(tenant)
 
 
 @pytest.mark.parametrize('bad',['dream-validation','duplicate','foreign','negative','sparse'])

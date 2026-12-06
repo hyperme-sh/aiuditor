@@ -7,9 +7,12 @@ import hashlib
 import json
 import math
 import os
-from pathlib import Path
+import re
+import stat
 import uuid
 from collections import defaultdict
+from contextlib import suppress
+from pathlib import Path
 from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field
 from . import Rule, RulePack
@@ -87,9 +90,27 @@ def propose(rows, tenant_id, *, minimum=3):
                 eligible=bool(scores) and all(s['eligible'] for s in scores))
 
 
+def _open_regular(name, flags=os.O_RDONLY, *, dir_fd):
+    if name in ('', '.', '..') or os.path.basename(name) != name:
+        raise ValueError('Expected one file name inside the opened directory')
+    fd = os.open(name, flags | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600, dir_fd=dir_fd)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise ValueError('Expected a regular file')
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd
+
+
 def read_feedback(path):
-    with Path(path).open('rb') as source:
-        raw = source.read(8*1024*1024+1)
+    path = Path(path)
+    directory_fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        with os.fdopen(_open_regular(path.name, dir_fd=directory_fd), 'rb') as source:
+            raw = source.read(8*1024*1024+1)
+    finally:
+        os.close(directory_fd)
     if len(raw) > 8*1024*1024:
         raise ValueError('Feedback exceeds 8 MiB')
     return [Feedback.model_validate_json(line) for line in raw.splitlines() if line.strip()]
@@ -97,32 +118,45 @@ def read_feedback(path):
 
 def activate(rows, tenant_id, directory):
     """Explicit operator installation; add constraints without weakening active rules."""
-    import fcntl
-    import tempfile
     proposal = propose(rows, tenant_id)
     if not proposal['eligible']:
         raise ValueError('Proposal lacks independent positive validation support')
-    directory = Path(directory)
-    if not directory.is_dir():
-        raise ValueError('Private configuration directory must already exist')
     candidate = RulePack.model_validate(proposal['candidate'])
-    target = directory / (str(tenant_id) + '.json')
-    lock_path = directory / (str(tenant_id) + '.lock')
-    fd = os.open(lock_path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
-    with os.fdopen(fd, 'w') as lock:
+    directory_fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        directory_info = os.fstat(directory_fd)
+        if directory_info.st_uid != os.geteuid() or directory_info.st_mode & 0o022:
+            raise ValueError('Rule directory must be owned by the operator and writable only by its owner')
+        return _install_rules(candidate, tenant_id, directory_fd)
+    finally:
+        os.close(directory_fd)
+
+
+def _install_rules(candidate, tenant_id, directory_fd):
+    import fcntl
+
+    tenant_name = re.fullmatch(r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}', str(tenant_id))
+    if tenant_name is None:
+        raise ValueError('Expected a canonical tenant UUID')
+    target = f'{tenant_name[0]}.json'
+    lock_name = f'{tenant_name[0]}.lock'
+    lock_fd = _open_regular(lock_name, os.O_RDWR | os.O_CREAT, dir_fd=directory_fd)
+    with os.fdopen(lock_fd, 'rb+') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         current = None
-        if target.is_symlink():
-            raise ValueError('Private pack cannot be a symlink')
-        if target.exists():
-            with target.open('rb') as stream:
+        try:
+            pack_fd = _open_regular(target, dir_fd=directory_fd)
+        except FileNotFoundError:
+            pass
+        else:
+            with os.fdopen(pack_fd, 'rb') as stream:
                 raw = stream.read(262145)
             if len(raw) > 262144:
                 raise ValueError('Private pack exceeds limit')
             current = RulePack.model_validate_json(raw)
             if current.audience != 'private' or current.tenant_id != tenant_id:
                 raise ValueError('Existing tenant binding differs')
-        rules = {r.id:r for r in current.rules} if current else {}
+        rules = {r.id: r for r in current.rules} if current else {}
         changed = False
         for rule in candidate.rules:
             if rule.id in rules and rules[rule.id] != rule:
@@ -131,19 +165,31 @@ def activate(rows, tenant_id, directory):
             rules[rule.id] = rule
         if current and not changed:
             return current
-        pack = RulePack(audience='private',tenant_id=tenant_id,
-                        revision=current.revision+1 if current else 1,rules=list(rules.values()))
-        fd, temporary = tempfile.mkstemp(prefix='.rules-',dir=directory)
+        pack = RulePack(audience='private', tenant_id=tenant_id,
+                        revision=current.revision+1 if current else 1, rules=list(rules.values()))
+        temporary = f'.rules-{uuid.uuid4().hex}'
+        fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=directory_fd)
         try:
-            with os.fdopen(fd,'w') as output:
-                output.write(pack.model_dump_json(indent=2)+'\n')
+            with os.fdopen(fd, 'w', encoding='utf-8') as output:
+                output.write(pack.model_dump_json(indent=2) + '\n')
                 output.flush()
                 os.fsync(output.fileno())
-            os.replace(temporary,target)
+            os.replace(temporary, target, src_dir_fd=directory_fd, dst_dir_fd=directory_fd)
         finally:
-            if os.path.exists(temporary):
-                os.unlink(temporary)
+            with suppress(FileNotFoundError):
+                os.unlink(temporary, dir_fd=directory_fd)
         return pack
+
+
+def _workspace_path(value):
+    workspace = Path.cwd()
+    path = Path(value)
+    if not path.name or '..' in path.parts:
+        raise ValueError('Path must stay inside the private working directory')
+    parent = (workspace / path).parent.resolve(strict=True)
+    if not parent.is_relative_to(workspace):
+        raise ValueError('Path must stay inside the private working directory')
+    return parent / path.name
 
 
 def main():
@@ -154,15 +200,16 @@ def main():
     parser.add_argument('--activate-directory',help='Explicitly install validated additive private rules')
     args = parser.parse_args()
     try:
-        rows = read_feedback(args.feedback)
         if bool(args.output) == bool(args.activate_directory):
             raise ValueError('Choose one output mode')
+        destination = _workspace_path(args.activate_directory or args.output)
+        rows = read_feedback(_workspace_path(args.feedback))
         if args.activate_directory:
-            activate(rows,args.tenant,args.activate_directory)
+            activate(rows,args.tenant,destination)
             return
         proposal = propose(rows,args.tenant)
         # Never overwrite an active rule file or expose private output via default umask.
-        fd = os.open(args.output,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)
+        fd = os.open(destination,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)
         with os.fdopen(fd,'w') as target:
             json.dump(proposal,target,sort_keys=True,indent=2)
             target.write('\n')
