@@ -1,12 +1,13 @@
 import hashlib
 import json
+import os
 import uuid
 from pathlib import Path
 import pytest
 from fastapi import HTTPException
 from pydantic import ValidationError
 from aiuditor_service.rules import RulePack, constraints, public_pack
-from aiuditor_service.rules.learning import Feedback, propose, activate
+from aiuditor_service.rules.learning import Feedback, propose, activate, read_feedback
 
 
 def feedback(tenant, *, validation=10, reward=1, action='hold'):
@@ -61,6 +62,50 @@ def test_proposals_are_inert_and_activation_is_additive_and_idempotent(tmp_path)
     with pytest.raises(ValueError,match='replace'):
         activate(feedback(tenant,action='deny'),tenant,tmp_path)
     assert path.read_bytes()==before
+
+
+@pytest.mark.parametrize('entry', ['pack', 'lock', 'directory'])
+def test_activation_requires_real_rule_directory_and_files(tmp_path, entry):
+    tenant = uuid.uuid4()
+    directory = tmp_path / 'rules'
+    outside = tmp_path / 'different-rules'
+    outside.mkdir()
+    marker = outside / 'marker'
+    marker.write_text('sentinel')
+    if entry == 'directory':
+        directory.symlink_to(outside, target_is_directory=True)
+    else:
+        directory.mkdir()
+        suffix = 'json' if entry == 'pack' else 'lock'
+        (directory / f'{tenant}.{suffix}').symlink_to(marker)
+
+    with pytest.raises(OSError):
+        activate(feedback(tenant), tenant, directory)
+
+    assert list(outside.iterdir()) == [marker]
+    assert marker.read_text() == 'sentinel'
+
+
+def test_activation_rejects_a_group_writable_directory(tmp_path):
+    tenant = uuid.uuid4()
+    tmp_path.chmod(0o770)
+    with pytest.raises(ValueError, match='writable only by its owner'):
+        activate(feedback(tenant), tenant, tmp_path)
+    assert not list(tmp_path.iterdir())
+
+
+def test_feedback_requires_a_regular_file(tmp_path):
+    source = tmp_path / 'reviews.jsonl'
+    source.write_text(feedback(uuid.uuid4())[0].model_dump_json() + '\n')
+    assert len(read_feedback(source)) == 1
+    alias = tmp_path / 'linked-reviews.jsonl'
+    alias.symlink_to(source)
+    with pytest.raises(OSError):
+        read_feedback(alias)
+    fifo = tmp_path / 'review-stream'
+    os.mkfifo(fifo)
+    with pytest.raises(ValueError, match='regular file'):
+        read_feedback(fifo)
 
 
 @pytest.mark.parametrize('bad',['dream-validation','duplicate','foreign','negative','sparse'])

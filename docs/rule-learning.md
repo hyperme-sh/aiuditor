@@ -94,6 +94,8 @@ python -m aiuditor_service.rules.learning --tenant "$TENANT_ID" \
   --feedback /private/reviews.jsonl --activate-directory /private/active-rules
 ```
 
+Use a regular feedback file and a real activation directory owned and writable
+only by the operator. The rule pack and lock must also be regular files.
 Activation re-runs validation, locks the tenant file, and atomically adds rules.
 It cannot remove or replace an existing rule. Repeating identical feedback is a
 no-op. Each learned rule carries its feedback digest. Keep reviewed feedback and
