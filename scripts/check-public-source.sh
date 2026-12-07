@@ -6,7 +6,7 @@ scratch=$(mktemp -d)
 trap 'rm -rf "$scratch"' EXIT
 version=8.30.1
 name="gitleaks_${version}_linux_x64.tar.gz"
-curl --fail --silent --show-error --location \
+curl --disable --proto '=https' --proto-redir '=https' --fail --silent --show-error --location \
   "https://github.com/gitleaks/gitleaks/releases/download/v${version}/${name}" -o "$scratch/$name"
 printf '%s  %s\n' 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb "$scratch/$name" | sha256sum --check
 mkdir "$scratch/tool" "$scratch/source"
