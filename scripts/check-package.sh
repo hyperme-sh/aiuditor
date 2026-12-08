@@ -73,5 +73,6 @@ if [[ -n "${RELEASE_ARTIFACT_DIR:-}" ]]; then
 fi
 
 if [[ -n "${PREPARATION_EVIDENCE_DIR:-}" ]]; then
-  python3 scripts/export_release_contract.py "$scratch"/dist/*.whl --output "$PREPARATION_EVIDENCE_DIR"
+  mkdir -p "$PREPARATION_EVIDENCE_DIR"
+  (cd "$scratch/dist" && sha256sum -- *.whl) > "$PREPARATION_EVIDENCE_DIR/wheel.sha256"
 fi
