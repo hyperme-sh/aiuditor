@@ -1,7 +1,7 @@
 # AIuditor
 
 Policy, approvals, connections, contracts and model-admission service.
-Package `aiuditor-service` 0.1.0; factory `aiuditor_service.app.create_app`;
+Package `aiuditor-service` 0.1.1; factory `aiuditor_service.app.create_app`;
 entry point `python -m aiuditor_service.main`. Runtime routes are described in
 `edge-routes.json`; model-admission guidance is in `docs/private-model-admission.md`.
 

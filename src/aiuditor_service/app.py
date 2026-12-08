@@ -153,7 +153,7 @@ def create_app(
             "and catalog stamps. Site inbox stays /api/v1/auditor. "
             "The door stays hypermesh-gateway."
         ),
-        version="0.1.0",
+        version="0.1.1",
     )
     app.state.aiuditor_role = resolved_role
     app.state.aiuditor_writer = writer_for(resolved_role)
