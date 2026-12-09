@@ -17,7 +17,6 @@ from aiuditor_service.store import ContractStore, ViolationStore
 from aiuditor_service.violations import put_violation
 from test_violations import _signed
 
-pytest_plugins = ['machine_postgres']
 pytestmark = pytest.mark.integration
 
 

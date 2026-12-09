@@ -20,7 +20,7 @@ esac
 if (( $# > 1 )); then echo 'Unexpected arguments' >&2; exit 2; fi
 mkdir -p "$TEST_EVIDENCE_DIR"
 export PYTHONPATH="$PWD/tests:$PWD/integration"
-uv run --frozen "${run_options[@]}" pytest -q -p conftest integration --junitxml="$TEST_EVIDENCE_DIR/aiuditor-postgres.xml"
+uv run --frozen "${run_options[@]}" pytest -q -p conftest -p machine_postgres integration --junitxml="$TEST_EVIDENCE_DIR/aiuditor-postgres.xml"
 uv run --frozen "${run_options[@]}" python - "$TEST_EVIDENCE_DIR/aiuditor-postgres.xml" <<'PY'
 import sys
 from xml.etree import ElementTree as ET

@@ -13,7 +13,6 @@ from aiuditor_service.domain.models import ApprovalPolicy
 from machine_postgres import provision_owner
 from test_schema_startup_postgres import isolated_owner_db
 
-pytest_plugins = ['machine_postgres']
 
 
 def test_owned_event_factory_rollback_rls_and_retry(isolated_owner_db):

@@ -15,7 +15,6 @@ from aiuditor_service.persist import SqlPersistSession
 from aiuditor_service.store import EnvelopeStore
 from test_lab_reporting import KEY, report, signed, sustained_report
 
-pytest_plugins = ['machine_postgres']
 pytestmark = pytest.mark.integration
 
 

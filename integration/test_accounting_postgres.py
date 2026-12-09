@@ -10,7 +10,6 @@ from aiuditor_service.persist import SqlPersistSession
 from aiuditor_service.store import ContractStore
 from test_accounting import event
 
-pytest_plugins = ['machine_postgres']
 pytestmark = pytest.mark.integration
 
 

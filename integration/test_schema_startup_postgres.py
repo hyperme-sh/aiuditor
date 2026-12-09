@@ -6,7 +6,6 @@ from sqlalchemy import create_engine, inspect, text
 from sqlalchemy.engine import make_url
 from machine_postgres import provision_owner
 from aiuditor_service import schema_startup
-pytest_plugins = ['machine_postgres']
 
 @pytest.fixture
 def isolated_owner_db(postgres_sync_url):

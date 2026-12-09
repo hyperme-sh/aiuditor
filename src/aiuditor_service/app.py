@@ -123,24 +123,26 @@ def create_app(
         crawl_task = asyncio.create_task(run_crawl_loop(app, stop=crawl_stop))
         app.state.crawl_task = crawl_task
 
-        yield
-
-        program_stop.set()
-        await program_task
-        crawl_stop.set()
-        crawl_task.cancel()
         try:
-            await crawl_task
-        except asyncio.CancelledError:
-            pass
-        hydrate_stop.set()
-        hydrate_task.cancel()
-        try:
-            await hydrate_task
-        except asyncio.CancelledError:
-            pass
-        if engine is not None:
-            await engine.dispose()
+            yield
+        finally:
+            program_stop.set()
+            crawl_stop.set()
+            hydrate_stop.set()
+            crawl_task.cancel()
+            hydrate_task.cancel()
+            try:
+                program, *workers = await asyncio.gather(
+                    program_task, crawl_task, hydrate_task, return_exceptions=True
+                )
+                if isinstance(program, BaseException):
+                    raise program
+                for result in workers:
+                    if isinstance(result, BaseException) and not isinstance(result, asyncio.CancelledError):
+                        raise result
+            finally:
+                if engine is not None:
+                    await engine.dispose()
 
     app = FastAPI(
         lifespan=lifespan,

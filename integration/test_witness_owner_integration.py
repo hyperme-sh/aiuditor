@@ -15,7 +15,6 @@ from aiuditor_service.role import AiuditorRole
 from aiuditor_service.store import new_stores
 from conftest import tenant_session_headers
 from test_violations import _signed
-pytest_plugins = ["machine_postgres"]
 
 @pytest.fixture(autouse=True)
 def static_metadata(monkeypatch):

@@ -18,7 +18,6 @@ from aiuditor_service.private_models import routes
 from controlplane_db.models import Tenant, User, Role
 from controlplane_identity.security.tenant_session_jwt import mint_tenant_session_jwt
 
-pytest_plugins = ["machine_postgres"]
 pytestmark = pytest.mark.integration
 
 @pytest.fixture
