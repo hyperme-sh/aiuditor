@@ -11,7 +11,6 @@ from aiuditor_service.persist import SqlPersistSession
 from aiuditor_service.store import new_stores
 from test_parent_reconciliation import T0, policy, snapshot
 
-pytest_plugins = ['machine_postgres']
 pytestmark = pytest.mark.integration
 
 

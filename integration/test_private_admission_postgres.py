@@ -19,7 +19,6 @@ from fastapi import FastAPI
 from sqlalchemy import delete
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
-pytest_plugins = ["machine_postgres"]
 pytestmark = pytest.mark.integration
 INTERNAL = "/api/v1/aiuditor/internal/private-model-admissions"
 HUMAN = "/api/v1/aiuditor/private-model-admissions"

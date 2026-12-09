@@ -90,3 +90,13 @@ async def test_service_lifespan_initializes_persisted_suite(app, monkeypatch):
         await asyncio.wait_for(app.state.program_bootstrap_task, timeout=5)
         assert len(app.state.suite_store.list_for(MARKETPLACE_TENANT_ID)) == 2
         assert app.state.envelope_store.list_for(MARKETPLACE_TENANT_ID) == []
+
+
+async def test_lifespan_failure_stops_all_workers(app):
+    with pytest.raises(RuntimeError, match="scope failed"):
+        async with app.router.lifespan_context(app):
+            raise RuntimeError("scope failed")
+
+    assert app.state.program_bootstrap_task.done()
+    assert app.state.hydrate_task.done()
+    assert app.state.crawl_task.done()

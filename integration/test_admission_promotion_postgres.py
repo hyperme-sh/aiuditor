@@ -20,7 +20,6 @@ from aiuditor_service.persist import SqlPersistSession
 from aiuditor_service.store import AdmissionStore
 from test_admission_promote import _passed_row
 
-pytest_plugins = ['machine_postgres']
 pytestmark = pytest.mark.integration
 
 

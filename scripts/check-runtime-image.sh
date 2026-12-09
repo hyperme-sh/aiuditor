@@ -35,11 +35,11 @@ for arch in amd64 arm64; do
     -c 'import platform, sys; from aiuditor_service.app import app; assert platform.machine() == sys.argv[1]; assert app.openapi()["paths"]' \
     "$machine")
   revision=$(docker container inspect "$container" --format '{{index .Config.Labels "org.opencontainers.image.revision"}}')
-  test "$revision" = "$GITHUB_SHA"
+  [[ "$revision" = "$GITHUB_SHA" ]]
   manifest=$(docker container inspect "$container" --format '{{.ImageManifestDescriptor.Digest}}')
   [[ "$manifest" =~ ^sha256:[a-f0-9]{64}$ ]]
   docker start --attach "$container"
-  test "$(docker container inspect "$container" --format '{{.State.ExitCode}}')" = 0
+  [[ "$(docker container inspect "$container" --format '{{.State.ExitCode}}')" = 0 ]]
   docker rm "$container" >/dev/null
   container=
   platforms=$(jq -c --arg arch "$arch" --arg digest "$manifest" '.[$arch] = $digest' <<< "$platforms")
