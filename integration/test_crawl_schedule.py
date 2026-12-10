@@ -175,6 +175,12 @@ def test_expired_crawler_cannot_modify_successor_or_pin_connection(migrated_post
         schedule = SqlCrawlSchedule(engine)
         abandoned = schedule.claim_due(tenant, 0).lease
         abandoned.renew()
+        from sqlalchemy.exc import DBAPIError
+        with pytest.raises(DBAPIError, match="Crawl claim is active"):
+            with engine.begin() as db:
+                db.execute(text("SELECT set_config('app.current_tenant_id', :tid, true)"), {"tid": str(tenant)})
+                db.execute(text("UPDATE aiuditor_crawl_state SET run_id=:run WHERE tenant_id=:tid"),
+                           {"run": uuid.uuid4(), "tid": tenant})
         with engine.begin() as db:
             db.execute(text("SELECT set_config('app.current_tenant_id', :tid, true)"), {"tid": str(tenant)})
             db.execute(text("UPDATE aiuditor_crawl_state SET lease_until=clock_timestamp() "
@@ -183,6 +189,12 @@ def test_expired_crawler_cannot_modify_successor_or_pin_connection(migrated_post
         assert successor is not None
         with pytest.raises(RuntimeError, match="lease"):
             abandoned.renew()
+        from sqlalchemy.exc import DBAPIError
+        with pytest.raises(DBAPIError, match="Crawl claim is active"):
+            with engine.begin() as db:
+                db.execute(text("SELECT set_config('app.current_tenant_id', :tid, true)"), {"tid": str(tenant)})
+                db.execute(text("UPDATE aiuditor_crawl_state SET run_id=:run WHERE tenant_id=:tid"),
+                           {"run": uuid.uuid4(), "tid": tenant})
         with pytest.raises(RuntimeError, match="lease"):
             abandoned.finish(9)
         abandoned.close()

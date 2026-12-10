@@ -140,9 +140,10 @@ async def _run_claimed_crawl(app, tenant_id, lease):
     async with asyncio.TaskGroup() as workers:
         workers.create_task(_renew_until_done(lease, done))
         try:
-            return await _crawl(app, tenant_id)
+            errors = await _crawl(app, tenant_id)
         finally:
             done.set()
+    return errors
 
 
 async def run_crawl_loop(app, *, stop: asyncio.Event, sleep=asyncio.sleep) -> None:
