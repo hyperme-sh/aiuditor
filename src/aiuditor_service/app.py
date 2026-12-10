@@ -3,6 +3,8 @@ from __future__ import annotations
 import asyncio
 from contextlib import asynccontextmanager
 
+import httpx
+
 from fastapi import FastAPI, Request, status
 from fastapi.responses import JSONResponse, Response
 from sqlalchemy import text
@@ -230,15 +232,31 @@ def create_app(
     async def live() -> Response:
         return Response(status_code=200)
 
+    contract_lock = asyncio.Lock()
+    contract_verified = False
+
+    @app.get("/ready/contract", include_in_schema=False)
     @app.get("/ready", include_in_schema=False)
     async def ready() -> Response:
-        if use_sql:
-            try:
-                async with asyncio.timeout(2), app.state.async_engine.connect() as connection:
-                    await connection.execute(text("SELECT 1"))
-            except (SQLAlchemyError, OSError, TimeoutError):
-                return Response(status_code=503)
-        return Response(status_code=200)
+        nonlocal contract_verified
+        try:
+            async with asyncio.timeout(2):
+                if use_sql:
+                    async with app.state.async_engine.connect() as connection:
+                        await connection.execute(text("SELECT 1"))
+                if not contract_verified:
+                    async with contract_lock:
+                        if not contract_verified:
+                            # Qualify this replica's real routing and authorization before ingress.
+                            async with httpx.AsyncClient(transport=httpx.ASGITransport(
+                                app=app, raise_app_exceptions=False), base_url="http://localhost"
+                            ) as client:
+                                live_result = await client.get("/live")
+                                denied = await client.get("/api/v1/aiuditor/connections")
+                            contract_verified = live_result.status_code == 200 and denied.status_code in (401, 403)
+        except (SQLAlchemyError, OSError, TimeoutError, httpx.HTTPError):
+            return Response(status_code=503)
+        return Response(status_code=200 if contract_verified else 503)
 
     app.include_router(health_router, prefix="/api/v1")
     app.include_router(version_router)
