@@ -52,6 +52,8 @@ jobs:
             jq -er '[.[].jobs[] | select(.conclusion == "success" and (.name | test("^Qualified OCI sha256:[a-f0-9]{64}$")))
               | .name | sub("^Qualified OCI "; "")] | select(length == 1) | .[0]')
           printf 'digest=%s\n' "$digest" >> "$GITHUB_OUTPUT"
+          printf 'Qualified %s at %s by [build attempt %s](%s/%s/actions/runs/%s/attempts/%s), digest %s.\n' \
+            "$VERSION_TAG" "$revision" "$attempt" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$TEST_RUN" "$attempt" "$digest" >> "$GITHUB_STEP_SUMMARY"
 
   publish:
     if: github.ref == 'refs/heads/main'
