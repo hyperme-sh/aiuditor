@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import uuid
 from contextlib import asynccontextmanager
 
 import httpx
@@ -252,7 +253,8 @@ def create_app(
                                 app=app, raise_app_exceptions=False), base_url="http://localhost"
                             ) as client:
                                 live_result = await client.get("/live")
-                                denied = await client.get("/api/v1/aiuditor/connections")
+                                denied = await client.get("/api/v1/aiuditor/connections",
+                                                          headers={"X-Tenant-ID": str(uuid.uuid4())})
                             contract_verified = live_result.status_code == 200 and denied.status_code in (401, 403)
         except (SQLAlchemyError, OSError, TimeoutError, httpx.HTTPError):
             return Response(status_code=503)
