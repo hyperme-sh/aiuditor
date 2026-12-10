@@ -15,7 +15,7 @@ def main() -> None:
     role = resolve_role()
     host = resolve_bind_host(role)
     port = int(os.environ.get("PORT", "8000"))
-    uvicorn.run(app, host=host, port=port)
+    uvicorn.run(app, host=host, port=port, timeout_graceful_shutdown=20)
 
 
 if __name__ == "__main__":

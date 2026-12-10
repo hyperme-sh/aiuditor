@@ -4,7 +4,9 @@ import asyncio
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request, status
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
+from sqlalchemy import text
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from controlplane_api.exceptions import ForbiddenException, UnauthorizedException
@@ -224,6 +226,20 @@ def create_app(
 
     if use_sql:
         app.add_middleware(AiuditorServiceDbMiddleware)
+    @app.get("/live", include_in_schema=False)
+    async def live() -> Response:
+        return Response(status_code=200)
+
+    @app.get("/ready", include_in_schema=False)
+    async def ready() -> Response:
+        if use_sql:
+            try:
+                async with asyncio.timeout(2), app.state.async_engine.connect() as connection:
+                    await connection.execute(text("SELECT 1"))
+            except (SQLAlchemyError, OSError, TimeoutError):
+                return Response(status_code=503)
+        return Response(status_code=200)
+
     app.include_router(health_router, prefix="/api/v1")
     app.include_router(version_router)
     app.include_router(machine_router, prefix="/api/v1")
