@@ -12,29 +12,25 @@ PUBLISH = (ROOT / '.github/workflows/publish-azure-runtime-image.yml').read_text
 
 
 class AzureRuntimeContract(unittest.TestCase):
-    def test_publication_and_signature_have_separate_permissions(self):
+    def test_publication_uses_the_qualified_image_for_the_requested_tag(self):
         trigger, jobs = WORKFLOW.split('\njobs:\n')
-        admission, publish = jobs.split('\n  publish:\n')
-        sign, verify = admission.split('\n  verify:\n')
+        qualify, publish = jobs.split('\n  publish:\n')
         self.assertIn('  workflow_dispatch:', trigger)
         self.assertNotIn('pull_request', trigger)
-        self.assertIn("github.ref == 'refs/heads/main'", sign)
-        self.assertIn("github.ref == 'refs/heads/main'", publish)
-        self.assertNotIn('azure/login', sign)
-        self.assertNotIn('packages: write', sign)
-        self.assertIn('attestations: write', sign)
+        self.assertIn("github.ref == 'refs/heads/main'", qualify)
+        self.assertIn('.head_sha == $sha', qualify)
+        self.assertIn('.path == ".github/workflows/package.yml"', qualify)
+        self.assertIn('.conclusion == "success"', qualify)
+        self.assertIn('Qualified OCI', qualify)
+        self.assertNotIn('packages: write', qualify)
         self.assertIn('uses: ./.github/workflows/publish-azure-runtime-image.yml', publish)
-        self.assertIn('workflow_call:', PUBLISH)
+        self.assertIn('digest: ${{ needs.qualify.outputs.digest }}', publish)
         self.assertIn("github.event_name == 'workflow_dispatch'", PUBLISH)
         self.assertIn("github.ref == 'refs/heads/main'", PUBLISH)
         self.assertIn('github.workflow_ref == format(', PUBLISH)
         self.assertIn('environment: acr-runtime-release', PUBLISH)
-        self.assertIn('gh attestation verify', verify)
-        self.assertIn('attestations: read', verify)
-        self.assertNotIn('packages: write', verify)
-        self.assertNotIn('GH_TOKEN:', PUBLISH.split('    steps:', 1)[0])
-        self.assertIn('needs: [sign, verify]', publish)
-        self.assertIn('needs.sign.outputs.manifest', publish)
+        self.assertNotIn('attestation', WORKFLOW + PUBLISH)
+        self.assertNotIn('gh release', WORKFLOW + PUBLISH)
 
     def test_version_copy_distinguishes_missing_drift_and_provider_failure(self):
         definitions = PUBLISH.split('          manifest_digest() {\n', 1)[1]

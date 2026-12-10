@@ -9,9 +9,6 @@ on:
       digest:
         required: true
         type: string
-      manifest:
-        required: true
-        type: string
 
 permissions: {}
 
@@ -31,7 +28,6 @@ jobs:
     env:
       VERSION_TAG: ${{ inputs.version }}
       DIGEST: ${{ inputs.digest }}
-      MANIFEST: ${{ inputs.manifest }}
     steps:
       - name: Scope the Azure CLI and Docker configuration to this job
         run: |
@@ -89,7 +85,6 @@ jobs:
           az acr repository show --name "$registry" --image "aiuditor:$VERSION_TAG" |
             jq -e --arg digest "$DIGEST" '.digest == $digest' >/dev/null
           printf 'Mirrored %s to %s (%s)\n' "$source" "$target" "$DIGEST" | tee -a "$GITHUB_STEP_SUMMARY"
-          printf 'ACR manifest base64: %s\n' "$MANIFEST" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Remove job-local credentials and files
         if: always()
         run: rm -rf -- "$RUNNER_TEMP/acr-publish-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
