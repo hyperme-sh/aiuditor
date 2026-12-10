@@ -40,6 +40,12 @@ overlays outside the image. See [rule learning](docs/rule-learning.md) for the
 reviewed prompt-log/dream feedback contract, offline reward learning, validation
 and explicit private activation. Raw prompts never belong in policy records.
 
+Set `AIUDITOR_DATABASE_POOL_MODE=transaction` for a transaction-pooled database.
+Each replica can open two async request connections, four synchronous owner
+connections and one enforcement connection. Enforcement takes a shared
+transaction lock so progress writes retain a backend across replicas.
+Tenant context is applied when a request first uses its SQL transaction.
+
 ## Development
 
 Use Python 3.13 and uv 0.11.26. All pinned source dependencies are public;

@@ -84,3 +84,22 @@ def test_lock_capacity_keeps_progress_pool_available(migrated_postgres):
     finally:
         engine.dispose()
         persist._enforcement_lock_engine.dispose()
+
+def test_transaction_pool_preserves_progress_across_replicas(migrated_postgres, monkeypatch):
+    from aiuditor_service.enforcement import enforcement_lock
+    monkeypatch.setenv("AIUDITOR_DATABASE_POOL_MODE", "transaction")
+    first, second = (SqlPersistSession.from_url(migrated_postgres) for _ in range(2))
+    tenant = uuid.uuid4()
+    try:
+        with enforcement_lock(first, tenant, uuid.uuid4()):
+            with pytest.raises(HTTPException) as busy:
+                with enforcement_lock(second, tenant, uuid.uuid4()):
+                    pytest.fail("second replica occupied the progress backend")
+            assert busy.value.status_code == 503
+            second.ping()
+        with enforcement_lock(second, tenant, uuid.uuid4()):
+            first.ping()
+    finally:
+        for store in (first, second):
+            store._session_factory.kw["bind"].dispose()
+            store._enforcement_lock_engine.dispose()

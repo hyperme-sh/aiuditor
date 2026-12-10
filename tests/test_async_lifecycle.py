@@ -76,9 +76,20 @@ async def test_middleware_binds_only_live_credential(monkeypatch, lifecycle, ten
     state["blocked"] = blocked
     gucs = []
 
+    from sqlalchemy import create_engine, event, text
+    from sqlalchemy.orm import Session as SyncSession
+    engine = create_engine("sqlite://")
+
+    @event.listens_for(engine, "connect")
+    def record_guc(connection, _record):
+        connection.create_function("set_config", 3, lambda key, value, local: gucs.append((key, value, local)))
+
     class Session:
-        async def commit(self): pass
-        async def rollback(self): pass
+        def __init__(self):
+            self.sync_session = SyncSession(engine)
+
+        async def commit(self): self.sync_session.commit()
+        async def rollback(self): self.sync_session.rollback()
 
     @asynccontextmanager
     async def maker():
@@ -88,9 +99,7 @@ async def test_middleware_binds_only_live_credential(monkeypatch, lifecycle, ten
         finally:
             state["db_open"] = False
 
-    async def set_guc(session, tenant): gucs.append(tenant)
     monkeypatch.setattr(middleware, "get_session_maker", lambda: maker)
-    monkeypatch.setattr(middleware, "set_current_tenant_id_guc", set_guc)
     request = Request({"type": "http", "method": "GET", "path": "/test", "app": app,
                        "headers": [(k.lower().encode(), v.encode()) for k, v in headers.items()]})
 
@@ -106,10 +115,17 @@ async def test_middleware_binds_only_live_credential(monkeypatch, lifecycle, ten
         else:
             with pytest.raises(HTTPException):
                 await asyncio.to_thread(require_auditor_actor, request)
+        from controlplane_tenancy.db_session import get_db_session
+        assert gucs == []  # Routes backed only by the owner store borrow no async backend.
+        sql = get_db_session().sync_session
+        sql.execute(text("SELECT 1"))
+        sql.commit()
+        sql.execute(text("SELECT 1"))
         return Response()
 
     await AiuditorServiceDbMiddleware(SimpleNamespace()).dispatch(request, next_handler)
-    assert gucs == ([None, tenant_a] if blocked is False else [None])
+    assert gucs == [("app.current_tenant_id", str(tenant_a) if blocked is False else "", 1)] * 2
+    engine.dispose()
     assert len(calls) == 1
 
 

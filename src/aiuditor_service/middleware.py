@@ -12,7 +12,7 @@ from controlplane_tenancy.db_session import (
     reset_db_session,
     set_db_session,
 )
-from controlplane_tenancy.tenant_guc import set_current_tenant_id_guc
+from sqlalchemy import event, text
 
 from aiuditor_service.tenant import rls_tenant_id
 
@@ -59,9 +59,13 @@ class AiuditorServiceDbMiddleware(BaseHTTPMiddleware):
         async with maker() as session:
             token = set_db_session(session)
             try:
-                await set_current_tenant_id_guc(session, None)
-                if tid is not None:
-                    await set_current_tenant_id_guc(session, tid)
+                def bind_tenant(_session, _transaction, connection):
+                    connection.execute(
+                        text("SELECT set_config('app.current_tenant_id', :tenant, true)"),
+                        {"tenant": str(tid) if tid is not None else ""},
+                    )
+
+                event.listen(session.sync_session, "after_begin", bind_tenant)
 
                 response = await call_next(request)
                 await session.commit()
