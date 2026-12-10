@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import threading
 import uuid
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
@@ -70,6 +71,10 @@ def _set_tenant(connection, tenant_id):
                        {"tenant": str(tenant_id)})
 
 
+class CrawlLeaseLost(RuntimeError):
+    """A successor or expiry has ended this writer's claim."""
+
+
 class SqlCrawlSchedule:
     def __init__(self, engine):
         self.engine = engine
@@ -95,12 +100,29 @@ class SqlCrawlSchedule:
                           lease_until=now + LEASE_DURATION)
             connection.execute(insert(AiuditorCrawlState).values(tenant_id=tenant_id, **values)
                                .on_conflict_do_update(index_elements=["tenant_id"], set_=values))
-        return CrawlDecision(_SqlLease(self.engine, tenant_id, run_id))
+        return CrawlDecision(_SqlLease(self.engine, tenant_id, run_id, key))
 
 
 class _SqlLease:
-    def __init__(self, engine, tenant_id, run_id):
+    def __init__(self, engine, tenant_id, run_id, key):
         self.engine, self.tenant_id, self.run_id = engine, tenant_id, run_id
+        self.key = key
+
+    @contextmanager
+    def candidate_scope(self, persist):
+        # Share the candidate transaction with all store operations. A takeover
+        # cannot commit between ownership validation and the candidate write.
+        with self.engine.begin() as connection:
+            _set_tenant(connection, self.tenant_id)
+            connection.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": self.key})
+            active = connection.scalar(select(AiuditorCrawlState.run_id).where(
+                AiuditorCrawlState.tenant_id == self.tenant_id,
+                AiuditorCrawlState.lease_until > func.clock_timestamp(),
+            ))
+            if active != self.run_id:
+                raise CrawlLeaseLost("Crawl candidate lost its lease")
+            with persist.candidate_scope(connection=connection):
+                yield
 
     def _update(self, **values):
         with self.engine.begin() as connection:
@@ -114,11 +136,11 @@ class _SqlLease:
 
     def renew(self):
         if not self._update(lease_until=func.clock_timestamp() + LEASE_DURATION):
-            raise RuntimeError("Crawl lease expired")
+            raise CrawlLeaseLost("Crawl lease expired")
 
     def finish(self, error_count):
         if not self._update(finished_at=func.clock_timestamp(), error_count=error_count, lease_until=None):
-            raise RuntimeError("Crawl completion lost its lease")
+            raise CrawlLeaseLost("Crawl completion lost its lease")
 
     def close(self):
         self._update(lease_until=None)

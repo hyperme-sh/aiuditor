@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import threading
 
 from aiuditor_service.crawl import (
     HuggingFaceMetadataSource,
@@ -89,7 +90,7 @@ async def queue_missing_sustained_baselines(tenant_id, suites, envelopes, plane)
     return queued, failures
 
 
-async def _crawl(app, tenant_id):
+async def _crawl(app, tenant_id, *, candidate_scope=None):
     plane = getattr(app.state, "plane_hop", None)
     lab_hop = None if isinstance(plane, ClosedPlaneHop) else plane
     benchmark_failures = 0
@@ -110,6 +111,7 @@ async def _crawl(app, tenant_id):
         candidates=app.state.candidate_store,
         envelopes=app.state.envelope_store,
         lab_hop=lab_hop,
+        candidate_scope=candidate_scope,
     )
     logger.info(
         "aiuditor crawl tenant=%s crawled=%s queued=%s dropped=%s skipped=%s",
@@ -123,24 +125,21 @@ async def _crawl(app, tenant_id):
     return len(report.errors) + benchmark_failures
 
 
-async def _renew_until_done(lease, done):
+def _renew_until_done(lease, done):
     from aiuditor_service.crawl_schedule import LEASE_DURATION
 
-    while not done.is_set():
-        try:
-            await asyncio.wait_for(done.wait(), timeout=LEASE_DURATION.total_seconds() / 4)
-        except TimeoutError:
-            await _run_worker(lease.renew)
+    while not done.wait(LEASE_DURATION.total_seconds() / 4):
+        lease.renew()
 
 
 async def _run_claimed_crawl(app, tenant_id, lease):
     if not hasattr(lease, "renew"):
         return await _crawl(app, tenant_id)
-    done = asyncio.Event()
+    done = threading.Event()
     async with asyncio.TaskGroup() as workers:
-        workers.create_task(_renew_until_done(lease, done))
+        workers.create_task(_run_worker(_renew_until_done, lease, done))
         try:
-            errors = await _crawl(app, tenant_id)
+            errors = await _crawl(app, tenant_id, candidate_scope=lease.candidate_scope)
         finally:
             done.set()
     return errors

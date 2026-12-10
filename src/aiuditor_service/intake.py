@@ -7,6 +7,7 @@ than the retention window.
 
 from __future__ import annotations
 
+import asyncio
 import os
 import uuid
 from dataclasses import dataclass
@@ -19,6 +20,7 @@ from aiuditor_service.domain.models import (
     CrawlCandidate,
     CrawlCandidateStatus,
 )
+from aiuditor_service.crawl_schedule import CrawlLeaseLost
 from aiuditor_service.fit import classes_that_fit
 from aiuditor_service.store import CandidateStore, EnvelopeStore
 
@@ -271,6 +273,7 @@ async def run_intake(
     runtime: str = DEFAULT_RUNTIME,
     retention: timedelta = DEFAULT_RETENTION,
     now: datetime | None = None,
+    candidate_scope=None,
 ) -> IntakeReport:
     clock = _now(now)
     artifacts = await source.list_artifacts()
@@ -282,8 +285,10 @@ async def run_intake(
     soak_classes = class_ids or ("agx-large", "nx-volume")
 
     for meta in artifacts:
+        await asyncio.sleep(0)
         try:
-            with candidates.persist.candidate_scope():
+            transaction = candidate_scope(candidates.persist) if candidate_scope else candidates.persist.candidate_scope()
+            with transaction:
                 _intake_one = _consume_artifact(
                     tenant_id=tenant_id,
                     meta=meta,
@@ -307,6 +312,8 @@ async def run_intake(
                         queued += 1
                     elif kind == "error":
                         errors.append(str(payload))
+        except CrawlLeaseLost:
+            raise
         except Exception as exc:  # noqa: BLE001 — one candidate must not abort the crawl
             errors.append(f"{meta.source_ref}: {_error_text(exc)}")
 

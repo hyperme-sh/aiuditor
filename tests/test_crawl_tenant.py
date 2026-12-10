@@ -118,7 +118,7 @@ async def test_lost_renewal_cancels_crawl(monkeypatch):
 
     stopped = asyncio.Event()
 
-    async def running(app, tenant):
+    async def running(app, tenant, **kwargs):
         try:
             await asyncio.Event().wait()
         finally:
@@ -130,6 +130,6 @@ async def test_lost_renewal_cancels_crawl(monkeypatch):
     monkeypatch.setattr(crawl_schedule, "LEASE_DURATION", timedelta(milliseconds=40))
     monkeypatch.setattr(intake_loop, "_crawl", running)
     with pytest.raises(ExceptionGroup) as failure:
-        await asyncio.wait_for(intake_loop._run_claimed_crawl(None, uuid.uuid4(), SimpleNamespace(renew=lost)), 2)
+        await asyncio.wait_for(intake_loop._run_claimed_crawl(None, uuid.uuid4(), SimpleNamespace(renew=lost, candidate_scope=None)), 2)
     assert isinstance(failure.value.exceptions[0], RuntimeError)
     assert stopped.is_set()
