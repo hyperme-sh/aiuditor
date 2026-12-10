@@ -109,3 +109,27 @@ async def test_intake_loop_logs_bounded_crawl_errors(
     assert "artifact-9" in text
     assert "Bearer" not in text
     assert "super-secret-token" not in text
+
+
+@pytest.mark.asyncio
+async def test_lost_renewal_cancels_crawl(monkeypatch):
+    from datetime import timedelta
+    from aiuditor_service import crawl_schedule, intake_loop
+
+    stopped = asyncio.Event()
+
+    async def running(app, tenant):
+        try:
+            await asyncio.Event().wait()
+        finally:
+            stopped.set()
+
+    def lost():
+        raise RuntimeError("lost lease")
+
+    monkeypatch.setattr(crawl_schedule, "LEASE_DURATION", timedelta(milliseconds=40))
+    monkeypatch.setattr(intake_loop, "_crawl", running)
+    with pytest.raises(ExceptionGroup) as failure:
+        await asyncio.wait_for(intake_loop._run_claimed_crawl(None, uuid.uuid4(), SimpleNamespace(renew=lost)), 2)
+    assert isinstance(failure.value.exceptions[0], RuntimeError)
+    assert stopped.is_set()

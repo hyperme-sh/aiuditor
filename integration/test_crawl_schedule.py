@@ -167,36 +167,28 @@ async def test_cancellation_joins_completion_before_close(monkeypatch, intake_er
     assert closed == [True]
 
 
-@pytest.mark.parametrize("failure", ["unlock", "acquisition"])
-def test_uncertain_lock_connection_is_discarded(migrated_postgres, failure):
-    from sqlalchemy import event
+def test_expired_crawler_cannot_modify_successor_or_pin_connection(migrated_postgres):
     tenant = uuid.uuid4()
     _plant_tenant(migrated_postgres, tenant)
-    engine = create_engine(migrated_postgres, pool_size=1, max_overflow=0)
-    schedule = SqlCrawlSchedule(engine)
-    lease = schedule.claim_due(tenant, 0).lease if failure == "unlock" else None
-    def fail_statement(_conn, _cursor, statement, _params, _context, _many):
-        if ((failure == "unlock" and "pg_advisory_unlock" in statement)
-                or (failure == "acquisition" and "INSERT INTO aiuditor_crawl_state" in statement)):
-            raise RuntimeError("statement canceled without disconnect")
-    event.listen(engine, "before_cursor_execute", fail_statement)
+    engine = create_engine(migrated_postgres, pool_size=1, max_overflow=0, pool_timeout=1)
     try:
-        with pytest.raises(RuntimeError, match="statement canceled"):
-            if lease is not None:
-                lease.close()
-            else:
-                schedule.claim_due(tenant, 0)
+        schedule = SqlCrawlSchedule(engine)
+        abandoned = schedule.claim_due(tenant, 0).lease
+        abandoned.renew()
+        with engine.begin() as db:
+            db.execute(text("SELECT set_config('app.current_tenant_id', :tid, true)"), {"tid": str(tenant)})
+            db.execute(text("UPDATE aiuditor_crawl_state SET lease_until=clock_timestamp() "
+                            "WHERE tenant_id=:tid"), {"tid": tenant})
+        successor = schedule.claim_due(tenant, 0).lease
+        assert successor is not None
+        with pytest.raises(RuntimeError, match="lease"):
+            abandoned.renew()
+        with pytest.raises(RuntimeError, match="lease"):
+            abandoned.finish(9)
+        abandoned.close()
+        assert schedule.claim_due(tenant, 0).lease is None
+        successor.finish(0)
     finally:
-        event.remove(engine, "before_cursor_execute", fail_statement)
-    # If the old backend returned to the pool, the lock is still held/reentrant.
-    # An independent engine proves no abandoned session retains the tenant lock.
-    independent = create_engine(migrated_postgres)
-    try:
-        recovered = SqlCrawlSchedule(independent).claim_due(tenant, 0)
-        assert recovered.lease is not None
-        recovered.lease.close()
-    finally:
-        independent.dispose()
         engine.dispose()
 
 
