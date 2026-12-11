@@ -160,3 +160,24 @@ async def test_verification_cache_is_request_scoped_and_returns_defensive_copies
     state["blocked"]=True
     assert await asyncio.to_thread(verified_credential_claims,request(),"tenant-session",try_decode_tenant_session_jwt) is None
     assert len(calls)==2
+
+
+async def test_enforcement_checkouts_run_off_the_event_loop(monkeypatch):
+    from threading import get_ident
+    from types import SimpleNamespace
+    from uuid import uuid4
+    from aiuditor_service import enforcement
+
+    loop_thread = get_ident()
+    threads = []
+    def claim(*args):
+        threads.append(get_ident())
+        return True
+    def finish(*args):
+        threads.append(get_ident())
+    monkeypatch.setattr(enforcement, "claim_row", claim)
+    monkeypatch.setattr(enforcement, "finish_row", finish)
+    async with enforcement.delivery_claim(SimpleNamespace(persist=object()), uuid4(), uuid4()) as deliver:
+        assert deliver
+    assert len(threads) == 2
+    assert loop_thread not in threads
