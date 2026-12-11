@@ -403,3 +403,14 @@ Deploy and pull using the selected tag.
 Container builds and CI select images by version or channel tag. CI checks
 Dockerfiles, Compose files, and workflow image declarations for digest selectors.
 A resolved digest may be recorded as provenance.
+
+### Managed PostgreSQL container operation
+
+Set `AIUDITOR_DATABASE_AUTH=managed-identity` to use the image entrypoint for
+production. Both operations resolve the marketplace tenant from the HTTPS Auth
+origin in `AIUDITOR_AUTH_URL` and renew the assigned identity's PostgreSQL
+credential. Supply `AZURE_CLIENT_ID`, `DATABASE_URL` and the matching libpq
+host, role, port and TLS settings. Use `AIUDITOR_OPERATION=migrate` with the
+migration role on port 5432 to provision the schema and runtime grants. Use
+`AIUDITOR_OPERATION=serve` with the runtime role on port 6432 and
+`AIUDITOR_SCHEMA_STARTUP=verify` for serving.
