@@ -37,8 +37,6 @@ async def owner(producer,monkeypatch):
         invoke,request=fixture.handlers(persist,producer,monkeypatch)
         yield engine,persist,fixture.configuration(),command,invoke,request
     finally:
-        lock_engine=getattr(persist,'_enforcement_lock_engine',None)
-        if lock_engine is not None:lock_engine.dispose()
         engine.dispose()
 
 

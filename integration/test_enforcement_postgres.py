@@ -61,26 +61,43 @@ def test_concurrent_decision_restart_and_upstream_recovery(migrated_postgres):
     engine.dispose()
 
 
-def test_lock_capacity_keeps_progress_pool_available(migrated_postgres):
-    from contextlib import ExitStack
+async def test_claim_releases_connection_and_fences_takeover(migrated_postgres):
+    from contextlib import AsyncExitStack
     from sqlalchemy.orm import sessionmaker
-    from aiuditor_service.enforcement import enforcement_lock
+    from aiuditor_service.enforcement import delivery_claim
+
     engine = create_engine(migrated_postgres, pool_size=1, max_overflow=0, pool_timeout=0)
-    persist = SqlPersistSession(sessionmaker(engine))
-    tenant = uuid.uuid4()
+    store = ViolationStore(persist=SqlPersistSession(sessionmaker(engine)))
+    def violation():
+        tenant, op = uuid.uuid4(), uuid.uuid4()
+        with engine.begin() as db:
+            db.execute(text("SELECT set_config('app.current_tenant_id', :tenant, true)"), {"tenant": str(tenant)})
+            db.execute(text("INSERT INTO tenants(id,name,is_active) VALUES(:tenant,'test',true)"), {"tenant": tenant})
+            db.execute(text("""
+                INSERT INTO aiuditor_violations(id,tenant_id,contract_id,kind,action,created_at)
+                VALUES(:op,:tenant,:contract,'abuse','stop',now())
+            """), {"op": op, "tenant": tenant, "contract": uuid.uuid4()})
+        return tenant, op
     try:
-        with ExitStack() as stack:
-            for _ in range(4):
-                stack.enter_context(enforcement_lock(persist, tenant, uuid.uuid4()))
-            with pytest.raises(HTTPException) as busy:
-                with enforcement_lock(persist, tenant, uuid.uuid4()):
-                    pytest.fail('capacity was not bounded')
-            assert busy.value.status_code == 503
-            with engine.connect() as progress:
-                assert progress.scalar(text('SELECT 1')) == 1
-        with enforcement_lock(persist, tenant, uuid.uuid4()):
-            with engine.connect() as progress:
-                assert progress.scalar(text('SELECT 1')) == 1
+        first, other = violation(), violation()
+        async with AsyncExitStack() as successor:
+            with pytest.raises(HTTPException) as stale:
+                async with delivery_claim(store, *first) as deliver:
+                    assert deliver
+                    with pytest.raises(HTTPException) as busy:
+                        async with delivery_claim(store, *first):
+                            pytest.fail("same operation already has a worker")
+                    assert busy.value.status_code == 503
+                    async with delivery_claim(store, *other) as independent:
+                        assert independent
+                    with engine.begin() as db:
+                        db.execute(text("SELECT set_config('app.current_tenant_id', :tenant, true)"),
+                                   {"tenant": str(first[0])})
+                        db.execute(text("UPDATE aiuditor_violations SET claim_until=now() WHERE id=:op"),
+                                   {"op": first[1]})
+                    assert await successor.enter_async_context(delivery_claim(store, *first))
+            assert stale.value.status_code == 503
+        async with delivery_claim(store, *first) as replay:
+            assert not replay
     finally:
         engine.dispose()
-        persist._enforcement_lock_engine.dispose()

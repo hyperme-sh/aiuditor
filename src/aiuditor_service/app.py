@@ -21,6 +21,7 @@ from controlplane_api.service_cors import add_optional_service_cors
 from controlplane_api.health import router as health_router
 from controlplane_api.version import router as version_router
 from controlplane_db.session import normalize_database_url
+from aiuditor_service.database_pool import client_limits
 from aiuditor_service.hypermesh import (
     HostLookup,
     PlaneHop,
@@ -108,7 +109,7 @@ def create_app(
         app.state.parent_hop = resolve_parent_hop(parent_hop)
         engine = None
         if use_sql:
-            engine = create_async_engine(normalize_database_url(settings.database_url))
+            engine = create_async_engine(normalize_database_url(settings.database_url), **client_limits(2))
             maker = async_sessionmaker(engine, expire_on_commit=False, autoflush=False)
             configure_session_maker(maker)
             app.state.async_engine = engine
