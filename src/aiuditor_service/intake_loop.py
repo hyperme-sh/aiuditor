@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import threading
 
 from aiuditor_service.crawl import (
     HuggingFaceMetadataSource,
@@ -89,6 +90,61 @@ async def queue_missing_sustained_baselines(tenant_id, suites, envelopes, plane)
     return queued, failures
 
 
+async def _crawl(app, tenant_id, *, candidate_scope=None):
+    plane = getattr(app.state, "plane_hop", None)
+    lab_hop = None if isinstance(plane, ClosedPlaneHop) else plane
+    benchmark_failures = 0
+    if isinstance(plane, HttpPlaneHop):
+        queued, benchmark_failures = await queue_missing_sustained_baselines(
+            tenant_id, app.state.suite_store, app.state.envelope_store, plane,
+        )
+        if queued or benchmark_failures:
+            logger.info("aiuditor sustained lab benchmarks queued=%s failed=%s", queued, benchmark_failures)
+    source_name = (os.environ.get("AIUDITOR_CRAWL_SOURCE") or "hf").strip().lower()
+    if source_name == "static":
+        source = StaticMetadataSource([])
+    else:
+        source = HuggingFaceMetadataSource(_repos_from_env())
+    report = await run_intake(
+        tenant_id=tenant_id,
+        source=source,
+        candidates=app.state.candidate_store,
+        envelopes=app.state.envelope_store,
+        lab_hop=lab_hop,
+        candidate_scope=candidate_scope,
+    )
+    logger.info(
+        "aiuditor crawl tenant=%s crawled=%s queued=%s dropped=%s skipped=%s",
+        tenant_id,
+        report.crawled,
+        report.queued,
+        report.dropped_no_fit,
+        report.skipped_fresh,
+    )
+    _log_crawl_errors(report.errors)
+    return len(report.errors) + benchmark_failures
+
+
+def _renew_until_done(lease, done):
+    from aiuditor_service.crawl_schedule import LEASE_DURATION
+
+    while not done.wait(LEASE_DURATION.total_seconds() / 4):
+        lease.renew()
+
+
+async def _run_claimed_crawl(app, tenant_id, lease):
+    if not hasattr(lease, "renew"):
+        return await _crawl(app, tenant_id)
+    done = threading.Event()
+    async with asyncio.TaskGroup() as workers:
+        workers.create_task(_run_worker(_renew_until_done, lease, done))
+        try:
+            errors = await _crawl(app, tenant_id, candidate_scope=lease.candidate_scope)
+        finally:
+            done.set()
+    return errors
+
+
 async def run_crawl_loop(app, *, stop: asyncio.Event, sleep=asyncio.sleep) -> None:
     """Re-crawl daily on the global or operator writer. Witness returns immediately.
 
@@ -136,37 +192,8 @@ async def run_crawl_loop(app, *, stop: asyncio.Event, sleep=asyncio.sleep) -> No
                     pass
                 continue
             lease = decision.lease
-            plane = getattr(app.state, "plane_hop", None)
-            lab_hop = None if isinstance(plane, ClosedPlaneHop) else plane
-            benchmark_failures = 0
-            if isinstance(plane, HttpPlaneHop):
-                queued, benchmark_failures = await queue_missing_sustained_baselines(
-                    tenant_id, app.state.suite_store, app.state.envelope_store, plane,
-                )
-                if queued or benchmark_failures:
-                    logger.info("aiuditor sustained lab benchmarks queued=%s failed=%s", queued, benchmark_failures)
-            source_name = (os.environ.get("AIUDITOR_CRAWL_SOURCE") or "hf").strip().lower()
-            if source_name == "static":
-                source = StaticMetadataSource([])
-            else:
-                source = HuggingFaceMetadataSource(_repos_from_env())
-            report = await run_intake(
-                tenant_id=tenant_id,
-                source=source,
-                candidates=app.state.candidate_store,
-                envelopes=app.state.envelope_store,
-                lab_hop=lab_hop,
-            )
-            logger.info(
-                "aiuditor crawl tenant=%s crawled=%s queued=%s dropped=%s skipped=%s",
-                tenant_id,
-                report.crawled,
-                report.queued,
-                report.dropped_no_fit,
-                report.skipped_fresh,
-            )
-            await _run_worker(lease.finish, len(report.errors) + benchmark_failures)
-            _log_crawl_errors(report.errors)
+            errors = await _run_claimed_crawl(app, tenant_id, lease)
+            await _run_worker(lease.finish, errors)
         except Exception as exc:  # noqa: BLE001
             logger.warning("aiuditor crawl failed: %s", exc)
             if lease is not None:
@@ -179,8 +206,6 @@ async def run_crawl_loop(app, *, stop: asyncio.Event, sleep=asyncio.sleep) -> No
                 try:
                     await _run_worker(lease.close)
                 except Exception:
-                    # close() already invalidates uncertain SQL sessions. Keep
-                    # the scheduler alive to retry after a transient failure.
                     logger.warning("aiuditor crawl cleanup failed; retrying after interval")
         try:
             await asyncio.wait_for(stop.wait(), timeout=every)
