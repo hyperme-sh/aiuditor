@@ -385,3 +385,35 @@ async def test_pending_violation_retries_after_failure_and_restart(app, http_cli
         assert (await http_client.post(url, headers=tenant_headers, json={'kind': 'abuse'})).status_code == 201
     assert len(plane_hop.violations) == 1
     assert len(app.state.violation_store.list_for(tenant_a)) == 1
+
+
+async def test_violation_replays_same_plane_operation_after_lost_response(
+    app, http_client, tenant_headers, tenant_a, plane_hop, monkeypatch
+):
+    from aiuditor_service.hypermesh import HostLookupUnavailable
+
+    monkeypatch.setenv("AIUDITOR_INTERNAL_TOKEN", "test-token")
+    lease = uuid.uuid4()
+    contract = await http_client.post("/api/v1/aiuditor/contracts/fulfill",
+        headers={"X-Tenant-ID": str(tenant_a), "X-Internal-Token": "test-token"},
+        json={"lease_id": str(lease), "renter_subject": "renter", "host_subject": "host"})
+    assert contract.status_code in (200, 201), contract.text
+    deliveries = []
+    receipts = set()
+
+    async def apply(tenant, lease_id, *, operation_id, action, reason, headers):
+        binding = (tenant, lease_id, operation_id, action, reason)
+        deliveries.append(binding)
+        if binding not in receipts:
+            receipts.add(binding)
+            raise HostLookupUnavailable("Plane committed before the response was lost")
+
+    monkeypatch.setattr(plane_hop, "apply_violation", apply)
+    endpoint = f"/api/v1/aiuditor/contracts/{contract.json()['id']}/violations"
+    assert (await http_client.post(endpoint, headers=tenant_headers, json={"kind": "abuse"})).status_code == 503
+    retry = await http_client.post(endpoint, headers=tenant_headers, json={"kind": "abuse"})
+    assert retry.status_code == 201, retry.text
+    assert deliveries[0] == deliveries[1]
+    assert len(receipts) == 1
+    assert deliveries[0][2] == uuid.UUID(retry.json()["id"])
+    assert retry.json()["enforcement_attempts"] == 2
