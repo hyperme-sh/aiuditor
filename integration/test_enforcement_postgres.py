@@ -61,8 +61,8 @@ def test_concurrent_decision_restart_and_upstream_recovery(migrated_postgres):
     engine.dispose()
 
 
-def test_claim_releases_connection_and_fences_takeover(migrated_postgres):
-    from contextlib import ExitStack
+async def test_claim_releases_connection_and_fences_takeover(migrated_postgres):
+    from contextlib import AsyncExitStack
     from sqlalchemy.orm import sessionmaker
     from aiuditor_service.enforcement import delivery_claim
 
@@ -80,24 +80,24 @@ def test_claim_releases_connection_and_fences_takeover(migrated_postgres):
         return tenant, op
     try:
         first, other = violation(), violation()
-        with ExitStack() as successor:
+        async with AsyncExitStack() as successor:
             with pytest.raises(HTTPException) as stale:
-                with delivery_claim(store, *first) as deliver:
+                async with delivery_claim(store, *first) as deliver:
                     assert deliver
                     with pytest.raises(HTTPException) as busy:
-                        with delivery_claim(store, *first):
+                        async with delivery_claim(store, *first):
                             pytest.fail("same operation already has a worker")
                     assert busy.value.status_code == 503
-                    with delivery_claim(store, *other) as independent:
+                    async with delivery_claim(store, *other) as independent:
                         assert independent
                     with engine.begin() as db:
                         db.execute(text("SELECT set_config('app.current_tenant_id', :tenant, true)"),
                                    {"tenant": str(first[0])})
                         db.execute(text("UPDATE aiuditor_violations SET claim_until=now() WHERE id=:op"),
                                    {"op": first[1]})
-                    assert successor.enter_context(delivery_claim(store, *first))
+                    assert await successor.enter_async_context(delivery_claim(store, *first))
             assert stale.value.status_code == 503
-        with delivery_claim(store, *first) as replay:
+        async with delivery_claim(store, *first) as replay:
             assert not replay
     finally:
         engine.dispose()

@@ -1387,7 +1387,7 @@ async def _apply_filed_violation(
     request: Request, tenant_id: uuid.UUID, filed: ContractViolation
 ) -> None:
     from aiuditor_service.enforcement import delivery_claim
-    with delivery_claim(_violations(request), tenant_id, filed.id) as deliver:
+    async with delivery_claim(_violations(request), tenant_id, filed.id) as deliver:
         if not deliver:
             return
         if filed.lease_id is not None:

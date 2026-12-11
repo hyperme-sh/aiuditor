@@ -1,5 +1,6 @@
 """Claim violation delivery on its owner row before contacting Plane."""
-from contextlib import contextmanager
+import asyncio
+from contextlib import asynccontextmanager, contextmanager
 from datetime import UTC, datetime
 from threading import Lock
 from uuid import uuid4
@@ -22,29 +23,27 @@ def tenant_session(persist, tenant):
 
 
 @contextmanager
-def delivery_claim(store, tenant, operation):
-    """Yield whether to deliver. A normal return acknowledges the same attempt."""
+def memory_claim(store, tenant, operation):
     persist = store.persist
-    if hasattr(persist, "rows"):
-        locks = persist.__dict__.setdefault("_enforcement_locks", {})
-        lock = locks.setdefault((tenant, operation), Lock())
-        if not lock.acquire(blocking=False):
-            raise busy()
-        try:
-            row = store.for_tenant(tenant).get(operation)
-            if row is None:
-                raise HTTPException(404, "Violation not found")
-            if row.enforcement_completed_at is not None:
-                yield False
-                return
-            row = store.put(row.model_copy(update={"enforcement_attempts": row.enforcement_attempts + 1}))
-            yield True
-            store.put(row.model_copy(update={"enforcement_completed_at": datetime.now(UTC)}))
-        finally:
-            lock.release()
-        return
+    locks = persist.__dict__.setdefault("_enforcement_locks", {})
+    lock = locks.setdefault((tenant, operation), Lock())
+    if not lock.acquire(blocking=False):
+        raise busy()
+    try:
+        row = store.for_tenant(tenant).get(operation)
+        if row is None:
+            raise HTTPException(404, "Violation not found")
+        if row.enforcement_completed_at is not None:
+            yield False
+            return
+        row = store.put(row.model_copy(update={"enforcement_attempts": row.enforcement_attempts + 1}))
+        yield True
+        store.put(row.model_copy(update={"enforcement_completed_at": datetime.now(UTC)}))
+    finally:
+        lock.release()
 
-    params = {"tenant": tenant, "operation": operation, "token": uuid4()}
+
+def claim_row(persist, tenant, params):
     with tenant_session(persist, tenant) as session:
         claimed = session.execute(text("""
             UPDATE aiuditor_violations
@@ -63,7 +62,34 @@ def delivery_claim(store, tenant, operation):
                 raise HTTPException(404, "Violation not found")
             if row.enforcement_completed_at is None:
                 raise busy()
-    if claimed is None:
+    return claimed is not None
+
+
+def finish_row(persist, tenant, params, delivered):
+    with tenant_session(persist, tenant) as session:
+        updated = session.execute(text("""
+            UPDATE aiuditor_violations SET claim_token=NULL, claim_until=NULL,
+                enforcement_completed_at=CASE WHEN :delivered THEN clock_timestamp()
+                                              ELSE enforcement_completed_at END
+            WHERE tenant_id=:tenant AND id=:operation AND claim_token=:token
+        """), dict(params, delivered=delivered)).rowcount
+    if delivered and not updated:
+        raise busy()
+
+
+@asynccontextmanager
+async def delivery_claim(store, tenant, operation):
+    """Release the database before the hop and fence its acknowledgement."""
+    persist = store.persist
+    if hasattr(persist, "rows"):
+        with memory_claim(store, tenant, operation) as deliver:
+            yield deliver
+        return
+    params = {"tenant": tenant, "operation": operation, "token": uuid4()}
+    # Checkout can wait for another request on this same event loop. Keep each
+    # entire synchronous transaction on a worker, including commit and cleanup.
+    claimed = await asyncio.to_thread(claim_row, persist, tenant, params)
+    if not claimed:
         yield False
         return
     delivered = False
@@ -71,14 +97,4 @@ def delivery_claim(store, tenant, operation):
         yield True
         delivered = True
     finally:
-        # A process crash leaves the lease to expire. An expired worker cannot
-        # clear or acknowledge another worker's attempt after takeover.
-        with tenant_session(persist, tenant) as session:
-            updated = session.execute(text("""
-                UPDATE aiuditor_violations SET claim_token=NULL, claim_until=NULL,
-                    enforcement_completed_at=CASE WHEN :delivered THEN clock_timestamp()
-                                                  ELSE enforcement_completed_at END
-                WHERE tenant_id=:tenant AND id=:operation AND claim_token=:token
-            """), dict(params, delivered=delivered)).rowcount
-        if delivered and not updated:
-            raise busy()
+        await asyncio.to_thread(finish_row, persist, tenant, params, delivered)
