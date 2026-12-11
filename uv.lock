@@ -189,6 +189,7 @@ name = "aiuditor-service"
 version = "0.1.1"
 source = { editable = "." }
 dependencies = [
+    { name = "azure-identity" },
     { name = "controlplane-api" },
     { name = "controlplane-core" },
     { name = "controlplane-db" },
@@ -211,6 +212,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
+    { name = "azure-identity", specifier = ">=1.27.1" },
     { name = "controlplane-api", git = "https://github.com/hyperme-sh/controlplane-api.git?rev=v0.23.0" },
     { name = "controlplane-core", git = "https://github.com/hyperme-sh/controlplane-core.git?rev=v0.1.2" },
     { name = "controlplane-db", git = "https://github.com/hyperme-sh/controlplane-db.git?rev=v0.1.0" },

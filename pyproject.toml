@@ -10,6 +10,7 @@ description = "AIuditor policy, approval and model admission service"
 license = "Apache-2.0"
 license-files = ["LICENSE", "NOTICE"]
 dependencies = [
+    "azure-identity>=1.27.1",
     "controlplane-legacy-auth-bridge @ git+https://github.com/hyperme-sh/controlplane-identity.git@v0.15.0#subdirectory=compatibility",
     "httpx>=0.28.0",
     "cryptography>=46.0.0",
