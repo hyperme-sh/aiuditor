@@ -31,6 +31,8 @@ unavailable; a successful empty query still reconciles deleted rows.
 See [the accounting interface](docs/accounting-interface.md) for signed commits,
 backend settlement capabilities and the neutral allocation response.
 
+Unauthenticated `GET /live` checks the HTTP process. `GET /ready` checks the configured SQL connection within two seconds. Both return an empty response. On SIGTERM the server allows active HTTP requests up to 20 seconds to finish before lifespan cleanup.
+
 ## Runtime audit rules
 
 The package includes a public audit-rule baseline and supports tenant-private

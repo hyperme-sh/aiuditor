@@ -89,7 +89,8 @@ async def test_openapi_is_aiuditor_not_hypermesh_or_site_inbox(http_client):
 def test_main_starts_uvicorn(monkeypatch):
     called: dict[str, object] = {}
 
-    def _run(app, host, port):
+    def _run(app, host, port, timeout_graceful_shutdown):
+        called["drain_seconds"] = timeout_graceful_shutdown
         called["host"] = host
         called["port"] = port
         called["app"] = app
@@ -100,6 +101,7 @@ def test_main_starts_uvicorn(monkeypatch):
     main()
     assert called["host"] == "0.0.0.0"
     assert called["port"] == 8000
+    assert called["drain_seconds"] == 20
 
 
 @pytest.mark.asyncio
