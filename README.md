@@ -42,8 +42,10 @@ and explicit private activation. Raw prompts never belong in policy records.
 
 Set `AIUDITOR_DATABASE_POOL_MODE=transaction` for a transaction-pooled database.
 Each replica can open two async request connections, four synchronous owner
-connections and one enforcement connection. Enforcement takes a shared
-transaction lock so progress writes retain a backend across replicas.
+connections. Each violation delivery claims its own row for 60 seconds and
+releases the transaction before calling Plane. Retries use the original
+violation ID for Plane's replay receipt. Only the current claim token can
+acknowledge or release its attempt.
 Tenant context is applied when a request first uses its SQL transaction.
 
 ## Development

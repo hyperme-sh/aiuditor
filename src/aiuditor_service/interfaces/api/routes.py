@@ -1386,29 +1386,22 @@ async def list_violations(
 async def _apply_filed_violation(
     request: Request, tenant_id: uuid.UUID, filed: ContractViolation
 ) -> None:
-    from aiuditor_service.enforcement import enforcement_lock
-    from datetime import UTC, datetime
-    store = _violations(request)
-    with enforcement_lock(store.persist, tenant_id, filed.id):
-        current = store.for_tenant(tenant_id).get(filed.id)
-        if current is None:
-            raise HTTPException(404, "Violation not found")
-        if current.enforcement_completed_at is not None:
+    from aiuditor_service.enforcement import delivery_claim
+    with delivery_claim(_violations(request), tenant_id, filed.id) as deliver:
+        if not deliver:
             return
-        current = store.put(current.model_copy(update={"enforcement_attempts": current.enforcement_attempts + 1}))
-        if current.lease_id is not None:
+        if filed.lease_id is not None:
             plane = getattr(request.app.state, "plane_hop", None)
             if plane is None:
                 raise HTTPException(status_code=503, detail=PLANE_HOP_FAILED)
             try:
                 await plane.apply_violation(
-                    tenant_id, current.lease_id, operation_id=current.id,
-                    action=current.action.value, reason=current.reason,
+                    tenant_id, filed.lease_id, operation_id=filed.id,
+                    action=filed.action.value, reason=filed.reason,
                     headers=_forward_headers(request),
                 )
             except HostLookupUnavailable as exc:
                 raise _plane_error(exc) from exc
-        store.put(current.model_copy(update={"enforcement_completed_at": datetime.now(UTC)}))
 
 
 @router.post(

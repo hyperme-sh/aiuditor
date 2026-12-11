@@ -1,44 +1,84 @@
-"""Nonblocking worker exclusion; durable progress lives on the violation row."""
+"""Claim violation delivery on its owner row before contacting Plane."""
 from contextlib import contextmanager
+from datetime import UTC, datetime
 from threading import Lock
+from uuid import uuid4
+
 from fastapi import HTTPException
-from aiuditor_service.database_pool import transaction_pooling
+from sqlalchemy import text
+
+
+def busy():
+    return HTTPException(503, "Enforcement in progress; retry")
+
 
 @contextmanager
-def enforcement_lock(persist, tenant, operation):
-    key = f'aiuditor-enforcement:{tenant}:{operation}'
-    if hasattr(persist, 'rows'):
-        locks = persist.__dict__.setdefault('_enforcement_locks', {})
-        lock = locks.setdefault(key, Lock())
+def tenant_session(persist, tenant):
+    # A claim must commit before the external call, independent of any caller scope.
+    with persist._session_factory.begin() as session:
+        session.execute(text("SELECT set_config('app.current_tenant_id', :tenant, true)"),
+                        {"tenant": str(tenant)})
+        yield session
+
+
+@contextmanager
+def delivery_claim(store, tenant, operation):
+    """Yield whether to deliver. A normal return acknowledges the same attempt."""
+    persist = store.persist
+    if hasattr(persist, "rows"):
+        locks = persist.__dict__.setdefault("_enforcement_locks", {})
+        lock = locks.setdefault((tenant, operation), Lock())
         if not lock.acquire(blocking=False):
-            raise HTTPException(503, 'Enforcement in progress; retry')
+            raise busy()
         try:
-            yield
+            row = store.for_tenant(tenant).get(operation)
+            if row is None:
+                raise HTTPException(404, "Violation not found")
+            if row.enforcement_completed_at is not None:
+                yield False
+                return
+            row = store.put(row.model_copy(update={"enforcement_attempts": row.enforcement_attempts + 1}))
+            yield True
+            store.put(row.model_copy(update={"enforcement_completed_at": datetime.now(UTC)}))
         finally:
             lock.release()
         return
-    from sqlalchemy import create_engine, text
-    from sqlalchemy.exc import TimeoutError as PoolTimeout
-    # Awaited network I/O must never retain the progress writer's pool slot.
-    engine = persist.__dict__.get('_enforcement_lock_engine')
-    if engine is None:
-        original = persist._session_factory.kw['bind']
-        engine = create_engine(original.url, pool_size=1 if transaction_pooling() else 4, max_overflow=0, pool_timeout=0)
-        persist._enforcement_lock_engine = engine
+
+    params = {"tenant": tenant, "operation": operation, "token": uuid4()}
+    with tenant_session(persist, tenant) as session:
+        claimed = session.execute(text("""
+            UPDATE aiuditor_violations
+            SET claim_token=:token, claim_until=clock_timestamp() + interval '60 seconds',
+                enforcement_attempts=enforcement_attempts+1
+            WHERE tenant_id=:tenant AND id=:operation AND enforcement_completed_at IS NULL
+              AND (claim_until IS NULL OR claim_until <= clock_timestamp())
+            RETURNING id
+        """), params).scalar_one_or_none()
+        if claimed is None:
+            row = session.execute(text("""
+                SELECT enforcement_completed_at FROM aiuditor_violations
+                WHERE tenant_id=:tenant AND id=:operation
+            """), params).one_or_none()
+            if row is None:
+                raise HTTPException(404, "Violation not found")
+            if row.enforcement_completed_at is None:
+                raise busy()
+    if claimed is None:
+        yield False
+        return
+    delivered = False
     try:
-        connection = engine.connect()
-    except PoolTimeout:
-        raise HTTPException(503, 'Enforcement worker capacity busy; retry') from None
-    with connection:
-        try:
-            if transaction_pooling():
-                # Reserve one server connection across replicas for progress writes.
-                available = connection.scalar(text("SELECT pg_try_advisory_xact_lock(hashtextextended('aiuditor-enforcement-capacity',0))"))
-                if not available:
-                    raise HTTPException(503, 'Enforcement worker capacity busy; retry')
-            acquired = connection.scalar(text('SELECT pg_try_advisory_xact_lock(hashtextextended(:key,0))'), {'key': key})
-            if not acquired:
-                raise HTTPException(503, 'Enforcement in progress; retry')
-            yield
-        finally:
-            connection.rollback()
+        yield True
+        delivered = True
+    finally:
+        # A process crash leaves the lease to expire. An expired worker cannot
+        # clear or acknowledge another worker's attempt after takeover.
+        with tenant_session(persist, tenant) as session:
+            updated = session.execute(text("""
+                UPDATE aiuditor_violations SET claim_token=NULL, claim_until=NULL,
+                    enforcement_completed_at=CASE WHEN :delivered THEN clock_timestamp()
+                                                  ELSE enforcement_completed_at END
+                WHERE tenant_id=:tenant AND id=:operation AND claim_token=:token
+            """), dict(params, delivered=delivered)).rowcount
+        if delivered and not updated:
+            raise busy()
