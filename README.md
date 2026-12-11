@@ -380,23 +380,14 @@ Enrolled-host tool policy and machine-signed review are documented in
 The main-only **Publish the qualified runtime version to Azure** workflow
 publishes the qualified image under the authorized `vX.Y.Z` in the release
 registry. Supply the successful main `package.yml` run that qualified the version.
-The publisher records the attested manifest in its successful run summary.
+The qualification job summary links the successful main build and records its source commit, build attempt and OCI digest. The publish job reports the two version tags it verified.
 
-Decode the base64 value labeled `ACR manifest base64` in that summary:
+For independent verification, resolve the source commit with `gh api "repos/hyperme-sh/aiuditor/commits/$VERSION_TAG" --jq .sha`. Open the linked build attempt and confirm that it ran `package.yml` on a push to main at that commit. Its successful `Qualified OCI sha256:…` job gives the expected image digest. Inspect both published version tags and compare each result to that digest.
 
 ```sh
-printf '%s' "$MANIFEST_BASE64" | base64 -d > runtime-release-manifest.json
-gh attestation verify runtime-release-manifest.json --repo hyperme-sh/aiuditor \
-  --signer-workflow hyperme-sh/aiuditor/.github/workflows/publish-azure-runtime.yml \
-  --source-ref refs/heads/main
+docker buildx imagetools inspect "ghcr.io/hyperme-sh/aiuditor/runtime:$VERSION_TAG" --format '{{printf "%s" .Manifest.Digest}}'
+az acr repository show --name "$ACR_NAME" --image "aiuditor:$VERSION_TAG" --query digest -o tsv
 ```
-
-Confirm that the manifest's `test_run_id` names a successful `package.yml`
-run for `source_sha`. For an authorized promotion, use
-`docker buildx imagetools inspect IMAGE:prod --format '{{printf "%s" .Manifest.Digest}}'`
-or the selected minor tag and repeat for `latest` in both registries. Each
-result must equal the signed manifest's `digest` for the promoted version.
-Deploy and pull using the selected tag.
 
 ## Container image selection
 
