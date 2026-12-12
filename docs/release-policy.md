@@ -10,18 +10,20 @@ PR unit and contract checks and clean review determine issue completion. Full
 integration remains in scheduled CI; failures become new issues rather than
 holding implemented issues open. Development checks require no prior release.
 
-PR checks use read-only permissions. All jobs use GitHub-hosted runners. Merged main builds validate
-source/package contracts and the Linux AMD64 and ARM64 runtime images, then
-publish both tested manifests in one index under the moving
-`ghcr.io/hyperme-sh/aiuditor/runtime:test` channel. Only that main workflow has
-registry write permission. The publication step verifies the local index and
-current main revision before updating TEST. Source revision and image identity
-are diagnostic checks, not pins imposed on deployed services or their peers.
+PR and main checks use read-only permissions. All jobs use GitHub-hosted
+runners. Merged main builds validate source/package contracts and the Linux AMD64
+and ARM64 runtime images without publishing. Authorized `vX.Y.Z` git tags publish
+both tested manifests in one index under `ghcr.io/hyperme-sh/aiuditor/runtime:vX.Y.Z`.
+Only the semver-tag publication job has registry write permission. The publication
+step verifies the local index, tag authority and declared package version before
+updating the version tag. Source revision and image identity are diagnostic
+checks, not pins imposed on deployed services or their peers.
 
-Running TEST services follow the moving channel with patch-compatible contracts.
-Do not require matching peer builds or manual digest updates. No package archives,
-Actions artifacts, bundle releases or test prereleases are published. Temporary
-wheel/source-archive builds remain part of package validation and are discarded.
+Running TEST services reference the selected semver runtime tag with
+patch-compatible contracts. Do not require matching peer builds, manual digest
+updates, or moving channels. No package archives, Actions artifacts, bundle
+releases or test prereleases are published. Temporary wheel/source-archive builds
+remain part of package validation and are discarded.
 
 ## Production and authority
 
@@ -49,7 +51,7 @@ Changing repository visibility or replacing existing history remains a distinct
 operation against an explicitly selected repository; the cleanup workflow does
 neither. Private operational documentation remains in the operator repository.
 
-The existing GHCR runtime package is public. Subsequent pushes of `runtime:test`
+The existing GHCR runtime package is public. Subsequent semver-tag publications
 remain in that public package; creating a differently named package requires its
 own visibility configuration. CI checks access to the published index and both
-verified platform manifests using an anonymous token after each publication.
+verified platform manifests using an anonymous token after each tag publication.

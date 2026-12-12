@@ -1,14 +1,13 @@
 name: Publish the qualified runtime version to Azure
 
 on:
+  workflow_run:
+    workflows: [Standalone package]
+    types: [completed]
   workflow_dispatch:
     inputs:
       version:
         description: Existing authorized vX.Y.Z source tag
-        required: true
-        type: string
-      test_run:
-        description: Successful runtime qualification run for this version
         required: true
         type: string
 
@@ -19,7 +18,11 @@ concurrency:
 
 jobs:
   qualify:
-    if: github.ref == 'refs/heads/main'
+    if: >-
+      (github.event_name == 'workflow_run' &&
+       github.event.workflow_run.conclusion == 'success' &&
+       startsWith(github.event.workflow_run.head_branch, 'v')) ||
+      github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -27,36 +30,51 @@ jobs:
       contents: read
     env:
       GH_TOKEN: ${{ github.token }}
-      VERSION_TAG: ${{ inputs.version }}
-      TEST_RUN: ${{ inputs.test_run }}
     outputs:
       digest: ${{ steps.qualified.outputs.digest }}
+      version: ${{ steps.qualified.outputs.version }}
     steps:
       - name: Resolve the tagged revision and its qualified image
         id: qualified
+        env:
+          INPUT_VERSION: ${{ github.event_name == 'workflow_dispatch' && inputs.version || '' }}
+          WORKFLOW_RUN_TAG: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_branch || '' }}
+          WORKFLOW_RUN_ID: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.id || '' }}
+          WORKFLOW_RUN_SHA: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || '' }}
         shell: bash
         run: |
           set -euo pipefail
+          if [[ "${GITHUB_EVENT_NAME}" == workflow_run ]]; then
+            VERSION_TAG="$WORKFLOW_RUN_TAG"
+            PACKAGE_RUN="$WORKFLOW_RUN_ID"
+            revision="$WORKFLOW_RUN_SHA"
+          else
+            VERSION_TAG="$INPUT_VERSION"
+            [[ "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$VERSION_TAG" --jq .ref)" == "refs/tags/$VERSION_TAG" ]]
+            revision=$(gh api "repos/$GITHUB_REPOSITORY/commits/$VERSION_TAG" --jq .sha)
+            PACKAGE_RUN=$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/package.yml/runs" \
+              -f head_sha="$revision" -f event=push -f status=completed \
+              --jq '[.workflow_runs[] | select(.conclusion == "success")][0].id')
+            [[ "$PACKAGE_RUN" =~ ^[1-9][0-9]{0,19}$ ]]
+          fi
           [[ "$VERSION_TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
-          [[ "$TEST_RUN" =~ ^[1-9][0-9]{0,19}$ ]]
-          [[ "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$VERSION_TAG" --jq .ref)" == "refs/tags/$VERSION_TAG" ]]
-          revision=$(gh api "repos/$GITHUB_REPOSITORY/commits/$VERSION_TAG" --jq .sha)
           [[ "$revision" =~ ^[a-f0-9]{40}$ ]]
-          run=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$TEST_RUN")
+          run=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$PACKAGE_RUN")
           attempt=$(jq -er --arg sha "$revision" '
-            select(.head_sha == $sha and .head_branch == "main" and .event == "push"
+            select(.head_sha == $sha and .event == "push"
                    and .path == ".github/workflows/package.yml" and .conclusion == "success")
             | .run_attempt | select(type == "number" and . > 0)
           ' <<< "$run")
-          digest=$(gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/runs/$TEST_RUN/attempts/$attempt/jobs" |
+          digest=$(gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/runs/$PACKAGE_RUN/attempts/$attempt/jobs" |
             jq -er '[.[].jobs[] | select(.conclusion == "success" and (.name | test("^Qualified OCI sha256:[a-f0-9]{64}$")))
               | .name | sub("^Qualified OCI "; "")] | select(length == 1) | .[0]')
           printf 'digest=%s\n' "$digest" >> "$GITHUB_OUTPUT"
+          printf 'version=%s\n' "$VERSION_TAG" >> "$GITHUB_OUTPUT"
           printf 'Qualified %s at %s by [build attempt %s](%s/%s/actions/runs/%s/attempts/%s), digest %s.\n' \
-            "$VERSION_TAG" "$revision" "$attempt" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$TEST_RUN" "$attempt" "$digest" >> "$GITHUB_STEP_SUMMARY"
+            "$VERSION_TAG" "$revision" "$attempt" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$PACKAGE_RUN" "$attempt" "$digest" >> "$GITHUB_STEP_SUMMARY"
 
   publish:
-    if: github.ref == 'refs/heads/main'
+    if: github.event_name == 'workflow_run' || github.event_name == 'workflow_dispatch'
     needs: qualify
     permissions:
       contents: read
@@ -64,5 +82,5 @@ jobs:
       id-token: write
     uses: ./.github/workflows/publish-azure-runtime-image.yml
     with:
-      version: ${{ inputs.version }}
+      version: ${{ needs.qualify.outputs.version }}
       digest: ${{ needs.qualify.outputs.digest }}

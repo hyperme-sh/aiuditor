@@ -15,8 +15,7 @@ permissions: {}
 jobs:
   publish:
     if: >-
-      github.event_name == 'workflow_dispatch' &&
-      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'workflow_run' || github.event_name == 'workflow_dispatch') &&
       github.workflow_ref == format('{0}/.github/workflows/publish-azure-runtime.yml@refs/heads/main', github.repository)
     environment: acr-runtime-release
     runs-on: ubuntu-24.04

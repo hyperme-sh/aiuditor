@@ -41,5 +41,5 @@ destinations; a client-side AllowedIPs setting is not an access control.
 No caller may substitute a host peer or a renter credential.
 
 This source contract does not configure Gateway or deploy credentials. TEST
-services follow their existing moving channels and tolerate the new capability
+services reference authorized `vX.Y.Z` runtime tags and tolerate the new capability
 being unavailable until all consumers and configuration are present.
