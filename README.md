@@ -170,7 +170,24 @@ Deployments and TEST both select the runtime by that semver image tag, without d
 pins or moving channels. Existing-database adoption still requires schema compatibility.
 
 
+### Internal prompt evaluation
+
+AIuditor's internal prompt evaluation needs service-identity inference. Plane
+owns placement and Gateway mediates host access through its normal access checks.
+The evaluation must stay outside renter leases, contracts and accounting. The
+existing auditor-ticket compatibility path still forwards caller credentials.
+The service-only Plane contract and its adoption are tracked in
+[Plane #19](https://github.com/hyperme-sh/plane/issues/19) and
+[AIuditor #148](https://github.com/hyperme-sh/aiuditor/issues/148).
+
 ### Owner-scoped schema startup
+
+The managed-identity migration job requires the dedicated `aiuditor` database
+and `aiuditor_migration` login. It serializes migrations using AIuditor's own
+transaction-scoped advisory lock. Migration runs precede traffic shifts. For an
+application rollback, redeploy the previous serving image against the compatible
+schema without rerunning its migration job.
+
 
 The image entrypoint runs `aiuditor_service.schema_startup` before serving
 requests. It upgrades only the installed `aiuditor` chain under the shared
