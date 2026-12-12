@@ -140,9 +140,12 @@ to restore classified-human approval requirements. Do not enable it in productio
 
 ## Release channels
 
-Merged main publishes the moving GHCR `runtime:test` container. No Actions
-artifacts, package releases or test tags are published. Production promotion
-requires explicit authorization for its target. Historical releases stay intact.
+Runtime images publish to GHCR only when an authorized `vX.Y.Z` git tag is pushed.
+The image tag equals the git tag and matches the `pyproject.toml` version for that
+revision. Merged main and pull requests build and test without registry write access.
+No Actions artifacts, moving channels, `test-<sha>` tags, or package releases are
+published. Production promotion requires explicit authorization for its target.
+Historical releases stay intact.
 
 ## Standalone runtime image
 
@@ -158,12 +161,13 @@ The runtime runs as UID/GID 65532, contains installed distributions rather than
 source checkouts, and receives no dependency credential. The startup command
 applies the installed owner schema and marketplace tenancy provisioning before
 starting the service. Supply runtime database and service configuration separately.
-The build imports the application with networking disabled. PRs run package and
-owner-contract checks without registry write access. Main builds check the runtime
-container on Linux AMD64 and ARM64 and publish both checked images under
-`ghcr.io/hyperme-sh/aiuditor/runtime:test`.
-Deployments follow this moving channel without version or digest pins. No stable
-promotion is implied. Existing-database adoption still requires schema compatibility.
+The build imports the application with networking disabled. PRs and merged main run
+package and owner-contract checks without registry write access. Main builds check the
+runtime container on Linux AMD64 and ARM64 without publishing. An authorized `vX.Y.Z`
+tag publishes both checked images under
+`ghcr.io/hyperme-sh/aiuditor/runtime:vX.Y.Z`.
+Deployments and TEST both select the runtime by that semver image tag, without digest
+pins or moving channels. Existing-database adoption still requires schema compatibility.
 
 
 ### Owner-scoped schema startup
@@ -249,13 +253,13 @@ existing authenticated tenant-session `operator:program` authority.
 
 ### Container distribution
 
-Merged main builds publish an image index at
-`ghcr.io/hyperme-sh/aiuditor/runtime:test` for `linux/amd64` and `linux/arm64`.
-The moving TEST tag tracks the latest validated main build. Consumers use the
-same tag on both architectures. Each image reports its source revision for
-diagnostics.
-PR checks are read-only. All jobs use GitHub-hosted runners. Only the merged-main container workflow
-can push to GHCR. It verifies the built image and skips superseded source heads.
+Authorized `vX.Y.Z` tags publish an image index at
+`ghcr.io/hyperme-sh/aiuditor/runtime:vX.Y.Z` for `linux/amd64` and `linux/arm64`.
+Consumers use the same semver tag on both architectures. Each image reports its
+source revision for diagnostics.
+PR and main checks are read-only. All jobs use GitHub-hosted runners. Only the
+semver-tag publication job can push to GHCR. It verifies the built image and tag
+authority before updating the version tag.
 No Actions artifacts, package bundles or test prereleases are published. Package
 checks use temporary wheel/source-archive files that are removed after validation.
 
@@ -292,9 +296,9 @@ original hostname succeeds through the pinned socket, and a trusted certificate
 for another hostname is refused before sending HTTP headers. This is transport
 qualification, not live provider acceptance or deployment.
 
-Runtime publication checks the built image and moving channel. Build completion
-does not imply deployment or production acceptance. Operator procedures are
-maintained separately from this contributor documentation.
+Runtime publication checks the built image and authorized semver version tag.
+Build completion does not imply deployment or production acceptance. Operator
+procedures are maintained separately from this contributor documentation.
 
 Signed class-envelope reports commit their immutable receipt, envelope and an
 owner-local event obligation in one transaction. Event identity and occurrence
@@ -387,12 +391,14 @@ Enrolled-host tool policy and machine-signed review are documented in
 
 ## Verify an Azure runtime release
 
-The main-only **Publish the qualified runtime version to Azure** workflow
-publishes the qualified image under the authorized `vX.Y.Z` in the release
-registry. Supply the successful main `package.yml` run that qualified the version.
-The qualification job summary links the successful main build and records its source commit, build attempt and OCI digest. The publish job reports the two version tags it verified.
+After a successful `package.yml` run for an authorized `vX.Y.Z` tag, the
+**Publish the qualified runtime version to Azure** workflow mirrors that qualified
+image under the same `vX.Y.Z` in the release registry. A manual run accepts only
+the version tag; it reuses the successful tag publication run for that revision.
+The qualification job summary links the tag build and records its source commit,
+build attempt and OCI digest. The publish job reports the two version tags it verified.
 
-For independent verification, resolve the source commit with `gh api "repos/hyperme-sh/aiuditor/commits/$VERSION_TAG" --jq .sha`. Open the linked build attempt and confirm that it ran `package.yml` on a push to main at that commit. Its successful `Qualified OCI sha256:…` job gives the expected image digest. Inspect both published version tags and compare each result to that digest.
+For independent verification, resolve the source commit with `gh api "repos/hyperme-sh/aiuditor/commits/$VERSION_TAG" --jq .sha`. Open the linked `package.yml` build for the tag push at that commit. Its successful `Qualified OCI sha256:…` job gives the expected image digest. Inspect both published version tags and compare each result to that digest.
 
 ```sh
 docker buildx imagetools inspect "ghcr.io/hyperme-sh/aiuditor/runtime:$VERSION_TAG" --format '{{printf "%s" .Manifest.Digest}}'

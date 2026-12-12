@@ -2,21 +2,19 @@ name: Standalone package
 on:
   push:
     branches: [main]
+    tags: ['v*']
 permissions:
   contents: read
 concurrency:
-  group: aiuditor-moving-test-image
+  group: aiuditor-package-${{ github.ref }}
   cancel-in-progress: false
 jobs:
-  container:
-    outputs:
-      digest: ${{ steps.registry.outputs.digest }}
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+  qualify:
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     permissions:
       contents: read
-      packages: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -29,23 +27,56 @@ jobs:
         run: bash scripts/check-package.sh
       - name: Build and check AMD64 and ARM64 runtime images
         run: bash scripts/check-runtime-image.sh
-      - name: Advance moving TEST channel from qualified current main
+      - name: Remove job-local container tag
+        if: always()
+        run: docker image rm "aiuditor:ci-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" >/dev/null 2>&1 || true
+
+  publish:
+    needs: qualify
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      digest: ${{ steps.registry.outputs.digest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d
+        with:
+          version: '0.11.26'
+          python-version: '3.13'
+      - name: Confirm declared version matches release tag
+        env:
+          VERSION_TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          [[ "$VERSION_TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+          declared=$(python3 - <<'PY'
+          import pathlib, tomllib
+          print(tomllib.loads(pathlib.Path("pyproject.toml").read_bytes())["project"]["version"])
+          PY
+          )
+          [[ "v${declared}" == "$VERSION_TAG" ]]
+      - name: Validate source and package contracts
+        run: bash scripts/check-package.sh
+      - name: Build and check AMD64 and ARM64 runtime images
+        run: bash scripts/check-runtime-image.sh
+      - name: Publish qualified runtime version tag
         id: registry
         env:
           GH_TOKEN: ${{ github.token }}
+          VERSION_TAG: ${{ github.ref_name }}
         shell: bash
         run: |
           set -euo pipefail
-          # Superseded main builds must not replace the current TEST channel.
-          current=$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)
-          if [[ "$current" != "$GITHUB_SHA" ]]; then
-            echo 'Superseded build; moving TEST is unchanged'
-            exit 0
-          fi
           test "$(docker image inspect "$QUALIFIED_REF" --format '{{.Id}}')" = "$QUALIFIED_ID"
           test "$(docker image inspect "$QUALIFIED_REF" --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}')" = "$GITHUB_SHA"
-          export DOCKER_CONFIG=$(mktemp -d "$RUNNER_TEMP/test-channel-login.XXXXXX")
-          channel="ghcr.io/${GITHUB_REPOSITORY,,}/runtime:test"
+          export DOCKER_CONFIG=$(mktemp -d "$RUNNER_TEMP/version-publish.XXXXXX")
+          channel="ghcr.io/${GITHUB_REPOSITORY,,}/runtime:${VERSION_TAG}"
           trap 'docker image rm "$channel" >/dev/null 2>&1 || true; rm -rf -- "$DOCKER_CONFIG"' EXIT
           printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
           docker tag "$QUALIFIED_REF" "$channel"
@@ -55,24 +86,25 @@ jobs:
           [[ "$digest" == "$QUALIFIED_ID" ]]
           [[ "$(docker buildx imagetools inspect "$channel" --format '{{printf "%s" .Manifest.Digest}}')" == "$digest" ]]
           printf 'digest=%s\n' "$digest" >> "$GITHUB_OUTPUT"
-          echo "$channel tracks qualified main $GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
+          echo "$channel publishes qualified tag $VERSION_TAG at $GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
       - name: Verify anonymous access to both qualified platform manifests
         if: steps.registry.outputs.digest != ''
         env:
           PUBLISHED_DIGEST: ${{ steps.registry.outputs.digest }}
+          PUBLISHED_TAG: ${{ github.ref_name }}
         run: python3 scripts/check-public-container.py
       - name: Remove job-local container tag
         if: always()
         run: docker image rm "aiuditor:ci-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" >/dev/null 2>&1 || true
 
   acr-qualification:
-    name: Qualified OCI ${{ needs.container.outputs.digest }}
-    needs: container
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.container.outputs.digest != ''
+    name: Qualified OCI ${{ needs.publish.outputs.digest }}
+    needs: publish
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && needs.publish.outputs.digest != ''
     permissions: {}
     runs-on: ubuntu-24.04
     steps:
       - name: Confirm the qualified manifest identifier
         env:
-          DIGEST: ${{ needs.container.outputs.digest }}
+          DIGEST: ${{ needs.publish.outputs.digest }}
         run: '[[ "$DIGEST" =~ ^sha256:[a-f0-9]{64}$ ]]'

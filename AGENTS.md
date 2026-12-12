@@ -54,14 +54,15 @@ This repository is public. Every job uses GitHub-hosted `ubuntu-24.04` runners.
 Never route public pull requests to private runners or let
 untrusted pull-request code receive publication or deployment credentials.
 
-Pull requests run read-only checks without registry credentials. Only merged main
-builds publish the moving GHCR test container. Expose the registry token only to
-the publication step, after validation; that step must not execute application
-code. Never use pull_request_target to run contributor code with write access.
-Do not upload package archives, publish bundle releases, or pin running services.
+Pull requests run read-only checks without registry credentials. Only authorized
+`vX.Y.Z` tag builds publish the GHCR runtime image for that version. Expose the
+registry token only to the publication step, after validation; that step must not
+execute application code. Never use pull_request_target to run contributor code
+with write access. Do not upload package archives, publish bundle releases, or
+pin running services.
 
 Record the built image identity and source revision for diagnostics.
-Running test services follow their moving test channel without manual version or
+Running test services reference the selected semver runtime tag without manual
 digest pins, and peer services remain patch-compatible. Production follows its
 explicit promotion policy. Deployment configuration and private operator details
 are maintained separately from this public contributor guidance.

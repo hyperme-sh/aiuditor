@@ -31,7 +31,7 @@ def read_manifest(image, reference, token, types, expected_digest):
     return manifest
 
 
-def check(repository, digest, platforms):
+def check(repository, digest, platforms, *, tag):
     if set(platforms) != {'amd64', 'arm64'}:
         raise ValueError('Expected qualified AMD64 and ARM64 manifests')
     image = repository.lower() + '/runtime'
@@ -39,18 +39,18 @@ def check(repository, digest, platforms):
     with urllib.request.urlopen('https://ghcr.io/token?' + query, timeout=30) as response:
         token = json.load(response)['token']
 
-    manifests = read_manifest(image, 'test', token, INDEX_TYPES, digest)['manifests']
+    manifests = read_manifest(image, tag, token, INDEX_TYPES, digest)['manifests']
     actual = {entry['platform']['architecture']: entry['digest'] for entry in manifests}
     if (len(manifests) != len(platforms) or actual != platforms
             or any(entry['platform']['os'] != 'linux' or entry['mediaType'] not in IMAGE_TYPES
                    for entry in manifests)):
-        raise ValueError('TEST index does not contain exactly the qualified Linux AMD64 and ARM64 manifests')
+        raise ValueError('Published index does not contain exactly the qualified Linux AMD64 and ARM64 manifests')
 
     for arch, manifest_digest in platforms.items():
         read_manifest(image, manifest_digest, token, IMAGE_TYPES, manifest_digest)
-        print(f'Anonymous access verified: ghcr.io/{image}:test linux/{arch} {manifest_digest}')
+        print(f'Anonymous access verified: ghcr.io/{image}:{tag} linux/{arch} {manifest_digest}')
 
 
 if __name__ == '__main__':
     check(os.environ['GITHUB_REPOSITORY'], os.environ['PUBLISHED_DIGEST'],
-          json.loads(os.environ['QUALIFIED_PLATFORMS']))
+          json.loads(os.environ['QUALIFIED_PLATFORMS']), tag=os.environ['PUBLISHED_TAG'])
