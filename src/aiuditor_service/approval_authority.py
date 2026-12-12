@@ -1,4 +1,4 @@
-"""Current approval authority from User; interactive proof remains local."""
+"""Current approval authority through Plane or User; interactive proof remains local."""
 
 import os
 import ssl
@@ -23,6 +23,67 @@ class AuthorityReply(BaseModel):
     allowed: StrictBool
 
 
+class PlaneTenantAuthority(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    version: StrictInt
+    tenant_id: uuid.UUID
+    subject: str
+    tenant_active: StrictBool
+    member_active: StrictBool
+    approval_allowed: StrictBool
+
+
+def _https_origin(value: str) -> str:
+    origin = value.rstrip("/")
+    target = urlsplit(origin)
+    if (
+        target.scheme != "https"
+        or not target.hostname
+        or target.username is not None
+        or target.password is not None
+        or target.path
+        or target.query
+        or target.fragment
+    ):
+        raise ValueError("Verified authority origin required")
+    return origin
+
+
+async def require_plane_approval(request, tenant: uuid.UUID, subject: str, origin: str):
+    try:
+        token = bearer_secret(request)
+        if not token:
+            raise HTTPException(401, "Verified tenant session required")
+        origin = _https_origin(origin)
+        context = ssl.create_default_context(
+            cafile=os.environ.get("AIUDITOR_TENANCY_PLANE_CA_FILE") or None
+        )
+        async with httpx.AsyncClient(
+            timeout=8, follow_redirects=False, trust_env=False, verify=context
+        ) as client:
+            response = await client.get(
+                origin + "/api/v1/hypermesh/aiuditor/tenant-authority",
+                headers={
+                    "Authorization": "Bearer " + token,
+                    "X-Tenant-ID": str(tenant),
+                    "Cache-Control": "no-cache, no-store",
+                },
+            )
+            if response.status_code in (401, 403):
+                raise HTTPException(
+                    response.status_code,
+                    "Current network or tenant approval authority required",
+                )
+            response.raise_for_status()
+            fact = PlaneTenantAuthority.model_validate(response.json())
+        if fact.version != 1 or fact.tenant_id != tenant or fact.subject != subject:
+            raise ValueError("Plane authority response binding differs")
+        if not (fact.tenant_active and fact.member_active and fact.approval_allowed):
+            raise HTTPException(403, "Current network or tenant approval authority required")
+    except (OSError, UnicodeError, ValueError, TypeError, httpx.HTTPError, httpx.InvalidURL):
+        raise HTTPException(503, "Plane tenant authority is unavailable") from None
+
+
 async def require_current_approval(request, tenant, subject):
     return await require_authority(request, tenant, subject, 'approval.resolve')
 
@@ -30,19 +91,9 @@ async def require_current_approval(request, tenant, subject):
 async def require_authority(request, tenant, subject, action, organization=None):
     try:
         token = bearer_secret(request)
-        origin = os.environ.get("USER_AUTHORITY_URL", "").rstrip("/")
-        target = urlsplit(origin)
-        if (
-            not token
-            or target.scheme != "https"
-            or not target.hostname
-            or target.username
-            or target.password
-            or target.path
-            or target.query
-            or target.fragment
-        ):
-            raise ValueError("Verified caller and owner origin required")
+        if not token:
+            raise ValueError("Verified caller required")
+        origin = _https_origin(os.environ.get("USER_AUTHORITY_URL", ""))
         nonce = uuid.uuid4()
         context = ssl.create_default_context(
             cafile=os.environ.get("USER_AUTHORITY_CA_FILE") or None
