@@ -76,20 +76,19 @@ Container, deployed RLS/witness behavior, hydration and consumer cutover remain
 functional acceptance checks. The GHCR TEST image is built separately from deployment.
 
 Set `AIUDITOR_SCHEMA_STARTUP=verify` when a separate owner migration operation
-has already installed the exact image revision. This mode performs only a
-read-only startup check. It requires the existing public-schema owner bundle,
-its complete tables and an already active configured marketplace tenant; it
-neither adopts an empty database nor creates tenant metadata. Keep the immutable
-baseline unchanged and provision only this owner's chain and configured tenant
-reference metadata in its reserved namespace. User identity, organizations and
-authorization remain with the User HTTP authority.
+has installed the image revision or a newer AIuditor revision. This read-only
+check requires all tables used by the image in the public schema and an active
+configured marketplace tenant. Keep the immutable baseline unchanged and
+provision only this owner's chain and configured tenant reference metadata in
+its reserved namespace. User identity, organizations and authorization remain
+with the User HTTP authority.
 
 Use a separate runtime login with business-table permissions and read access to
 the version table and tenant references. Verify mode refuses superuser, database,
 schema and table ownership, schema creation, metadata writes (including column
 grants), reachable `SET ROLE`/inherited repair authority and ADMIN membership options and executable public security
 definer functions. Unknown startup modes fail closed. Existing `upgrade` mode
-remains the default for previously adopted deployments; witness startup retains
+remains the default for owner deployments; witness startup retains
 its separate read-only behavior.
 
 The additive `aiuditor_0061_owned_outbox` revision installs this owner's
@@ -175,18 +174,21 @@ pins or moving channels. Existing-database adoption still requires schema compat
 The image entrypoint runs `aiuditor_service.schema_startup` before serving
 requests. It upgrades only the installed `aiuditor` chain under the shared
 migration lock, then provisions marketplace tenancy through the tenancy owner.
-An absent or ambiguous owner revision stops startup; first-time platform/schema
-provisioning remains an explicit deployment operation. It never stamps a mixed
-history, bootstraps an empty database, or validates/upgrades another service's
-schema. The installed AIuditor package supplies its own migration resources and retains
-the locked database helper's guarded handling of an unknown newer owner revision. That guard permits
-startup only; existing-data compatibility still requires clone qualification.
+On an empty public schema, `upgrade` creates the tenant reference table,
+applies the packaged chain from base to head, and seeds the marketplace tenant
+in the same transaction. A nonempty schema without an AIuditor version table,
+or a version table without exactly one revision, stops startup. The entrypoint
+leaves other owners' migration histories untouched.
 
-PostgreSQL regressions reproduce a native payment revision with retired development
-tables absent. The former all-owner entrypoint refuses that schema; the scoped
-entrypoint upgrades this owner's earlier adopted revision, preserves every
-foreign head and leaves the retired table absent. Empty-database refusal is also
-exercised. This does not qualify financial-owner migration or live callers.
+Production applies migrations before shifting traffic. Keep migrations additive
+while the previous image can run. Defer dropping old columns or tables for at
+least one release and until no running or rollback image needs them. A failed
+migration leaves traffic on the previous revision. Roll back by redeploying the
+previous image against the upgraded database.
+
+PostgreSQL regressions cover fresh bootstrap, repeat startup, adopted-schema
+upgrades alongside foreign tables, and read-only verification after an
+additive migration.
 
 ## Witness owner qualification
 

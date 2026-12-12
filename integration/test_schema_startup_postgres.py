@@ -114,13 +114,43 @@ def test_owner_startup_ignores_retired_foreign_tables(isolated_owner_db, monkeyp
         engine.dispose()
 
 
-def test_service_startup_refuses_unadopted_database(isolated_owner_db, monkeypatch):
+def test_service_startup_bootstraps_empty_database(isolated_owner_db, monkeypatch):
+    from controlplane_tenancy.marketplace import MARKETPLACE_TENANT_ID
+
     monkeypatch.setenv('DATABASE_URL', isolated_owner_db)
-    with pytest.raises(ValueError, match='provision the owner schema'):
-        schema_startup.main()
+    monkeypatch.setenv('AIUDITOR_ROLE', 'operator')
+    monkeypatch.delenv('AIUDITOR_SCHEMA_STARTUP', raising=False)
+    def fail_before_seed(_connection):
+        raise RuntimeError('fixture seed failure')
+
     engine = create_engine(isolated_owner_db)
     try:
         assert inspect(engine).get_table_names(schema='public') == []
+        with monkeypatch.context() as failed_startup:
+            failed_startup.setattr(schema_startup, 'ensure_marketplace_tenant', fail_before_seed)
+            with pytest.raises(RuntimeError, match='fixture seed failure'):
+                schema_startup.main()
+        assert inspect(engine).get_table_names(schema='public') == []
+        assert schema_startup.main() == 0
+        assert schema_startup.main() == 0
+        assert owner_revision(isolated_owner_db) == schema_startup.owner_head()
+        with engine.connect() as db:
+            assert db.execute(text('SELECT id, is_active FROM public.tenants')).all() == [
+                (uuid.UUID(str(MARKETPLACE_TENANT_ID)), True),
+            ]
+        assert not inspect(engine).has_table('users', schema='public')
+    finally:
+        engine.dispose()
+
+
+def test_service_startup_refuses_nonempty_unversioned_schema(isolated_owner_db):
+    engine = create_engine(isolated_owner_db)
+    try:
+        with engine.begin() as db:
+            db.execute(text('CREATE TABLE public.aiuditor_policies (id uuid PRIMARY KEY)'))
+        with pytest.raises(ValueError, match='nonempty unversioned schema'):
+            schema_startup.upgrade_schema(isolated_owner_db)
+        assert inspect(engine).get_table_names(schema='public') == ['aiuditor_policies']
     finally:
         engine.dispose()
 
@@ -214,7 +244,14 @@ def test_witness_checks_schema_with_select_only_role(isolated_owner_db, monkeypa
         admin.dispose()
 
 
-@pytest.mark.parametrize('state', ['ready', 'superuser', 'database_owner', 'schema_create', 'table_owner', 'version_write', 'tenant_column_write', 'set_role', 'inherit_owner', 'mixed_owner', 'admin_owner', 'server_program', 'server_read', 'server_write', 'session_superuser', 'definer', 'inactive', 'missing_tenant', 'outdated', 'missing_table', 'wrong_search_path'])
+@pytest.mark.parametrize('state', [
+    'ready', 'ahead', 'ahead_missing_table', 'ahead_version_write', 'foreign_revision',
+    'unknown_older', 'ambiguous_revision', 'empty_revision', 'superuser', 'database_owner',
+    'schema_create', 'table_owner', 'version_write', 'tenant_column_write', 'set_role',
+    'inherit_owner', 'mixed_owner', 'admin_owner', 'server_program', 'server_read',
+    'server_write', 'session_superuser', 'definer', 'inactive', 'missing_tenant',
+    'outdated', 'missing_table', 'wrong_search_path',
+])
 def test_explicit_runtime_verification_uses_fresh_owner_and_no_metadata_writes(isolated_owner_db, monkeypatch, state):
     """Real LOGIN roles qualify frozen fresh DDL and refuse reachable repair authority."""
     import json
@@ -244,7 +281,7 @@ def test_explicit_runtime_verification_uses_fresh_owner_and_no_metadata_writes(i
             if state == 'database_owner':db.execute(text(f'ALTER DATABASE "{make_url(isolated_owner_db).database}" OWNER TO "{role}"'))
             if state == 'schema_create':db.execute(text(f'GRANT CREATE ON SCHEMA public TO "{role}"'))
             if state == 'table_owner':db.execute(text(f'ALTER TABLE public.aiuditor_policies OWNER TO "{role}"'))
-            if state == 'version_write':db.execute(text(f'GRANT UPDATE ON public.alembic_version_aiuditor TO "{role}"'))
+            if state in ('version_write', 'ahead_version_write'):db.execute(text(f'GRANT UPDATE ON public.alembic_version_aiuditor TO "{role}"'))
             if state == 'tenant_column_write':db.execute(text(f'GRANT UPDATE(is_active) ON public.tenants TO "{role}"'))
             if state == 'set_role':
                 db.execute(text(f'CREATE ROLE "{extra}" NOLOGIN NOINHERIT'))
@@ -267,7 +304,19 @@ def test_explicit_runtime_verification_uses_fresh_owner_and_no_metadata_writes(i
             if state == 'definer':
                 db.execute(text("CREATE FUNCTION public.fixture_repair() RETURNS void LANGUAGE SQL SECURITY DEFINER AS $$ UPDATE public.tenants SET is_active=true $$"))
             if state == 'outdated':db.execute(text("UPDATE public.alembic_version_aiuditor SET version_num='aiuditor_0053_baseline'"))
-            if state == 'missing_table':db.execute(text('DROP TABLE public.aiuditor_parent_snapshots'))
+            if state.startswith('ahead'):
+                db.execute(text('ALTER TABLE public.aiuditor_policies ADD COLUMN future_label text'))
+                db.execute(text("UPDATE public.alembic_version_aiuditor SET version_num='aiuditor_0072_fixture'"))
+            if state == 'foreign_revision':
+                db.execute(text("UPDATE public.alembic_version_aiuditor SET version_num='payment_9999_foreign'"))
+            if state == 'unknown_older':
+                db.execute(text("UPDATE public.alembic_version_aiuditor SET version_num='aiuditor_0053_unknown'"))
+            if state == 'ambiguous_revision':
+                db.execute(text("INSERT INTO public.alembic_version_aiuditor VALUES ('aiuditor_0072_fixture')"))
+            if state == 'empty_revision':
+                db.execute(text('DELETE FROM public.alembic_version_aiuditor'))
+            if state in ('missing_table', 'ahead_missing_table'):
+                db.execute(text('DROP TABLE public.aiuditor_parent_snapshots'))
         runtime_url = make_url(isolated_owner_db).set(username=role, password=password).render_as_string(hide_password=False)
         runtime = create_engine(runtime_url, connect_args={'options': '-c search_path=' + ('pg_catalog' if state == 'wrong_search_path' else 'public')})
         if state == 'admin_owner':
@@ -320,8 +369,14 @@ def test_explicit_runtime_verification_uses_fresh_owner_and_no_metadata_writes(i
                     with admin.begin() as db:
                         db.execute(text(f'GRANT SELECT ON public."{table}" TO "{role}"'))
 
+        elif state == 'ahead':
+            assert schema_startup.main() == 0
         else:
-            with pytest.raises(ValueError, match='runtime:'):
+            match = {
+                'foreign_revision': 'not this owner chain',
+                'unknown_older': 'not newer than image',
+            }.get(state, 'runtime:')
+            with pytest.raises(ValueError, match=match):
                 schema_startup.main()
         with admin.connect() as db:
             assert db.execute(text('SELECT version_num FROM public.alembic_version_aiuditor')).scalars().all() == before
