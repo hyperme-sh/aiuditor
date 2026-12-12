@@ -81,3 +81,24 @@ def test_installed_event_factory_uses_owned_outbox_without_a_legacy_database():
     publisher = resolve_event_publisher(service_name='aiuditor', service_bus_connection_string=None,
                                         database_url='postgresql://unused@localhost/owner')
     assert isinstance(publisher, OwnedOutboxPublisher)
+
+
+@pytest.mark.parametrize(
+    ('revision', 'tables', 'error'),
+    [
+        ('aiuditor_0072_additive', {'aiuditor_policies'}, None),
+        ('aiuditor_0072_additive', set(), 'missing tables'),
+        ('aiuditor_0071_different', {'aiuditor_policies'}, 'not newer'),
+        ('aiuditor_0053_unknown', {'aiuditor_policies'}, 'not newer'),
+        ('payment_9999_foreign', {'aiuditor_policies'}, 'not this owner chain'),
+    ],
+)
+def test_owner_ahead_requires_newer_owner_revision_and_complete_tables(revision, tables, error):
+    from aiuditor_service.migration_state import require_owner_ahead
+
+    args = (revision, schema_startup.owner_head(), {'aiuditor_policies'}, tables)
+    if error:
+        with pytest.raises(ValueError, match=error):
+            require_owner_ahead(*args)
+    else:
+        require_owner_ahead(*args)
