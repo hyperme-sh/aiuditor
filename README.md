@@ -191,8 +191,8 @@ cannot serve against a newer revision. Newer-revision verification is tracked
 in [#150](https://github.com/hyperme-sh/aiuditor/pull/150).
 
 The image entrypoint runs `aiuditor_service.schema_startup` before serving
-requests. It upgrades only the installed `aiuditor` chain, then provisions
-marketplace tenancy through the tenancy owner.
+requests. It upgrades only the installed `aiuditor` chain under that
+migration lock, then provisions marketplace tenancy through the tenancy owner.
 An absent or ambiguous owner revision stops startup; first-time platform/schema
 provisioning remains an explicit deployment operation. It never stamps a mixed
 history, bootstraps an empty database, or validates/upgrades another service's
