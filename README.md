@@ -1,7 +1,7 @@
 # AIuditor
 
 Policy, approvals, connections, contracts and model-admission service.
-Package `aiuditor-service` 0.1.1; factory `aiuditor_service.app.create_app`;
+Package `aiuditor-service` 0.1.4; factory `aiuditor_service.app.create_app`;
 entry point `python -m aiuditor_service.main`. Runtime routes are described in
 `edge-routes.json`; model-admission guidance is in `docs/private-model-admission.md`.
 
@@ -169,10 +169,24 @@ Deployments and TEST both select the runtime by that semver image tag, without d
 pins or moving channels. Existing-database adoption still requires schema compatibility.
 
 
+### Internal prompt evaluation
+
+AIuditor's internal prompt evaluation needs service-identity inference. Plane
+owns placement and Gateway mediates host access through its normal access checks.
+The evaluation must stay outside renter leases, contracts and accounting. The
+existing auditor-ticket compatibility path still forwards caller credentials.
+The service-only Plane contract and its adoption are tracked in
+[Plane #19](https://github.com/hyperme-sh/plane/issues/19) and
+[AIuditor #148](https://github.com/hyperme-sh/aiuditor/issues/148).
+
 ### Owner-scoped schema startup
 
+The managed-identity migration job requires the dedicated `aiuditor` database
+and `aiuditor_migration` login. The job and the startup upgrade path use the same
+AIuditor-specific transaction advisory lock within a database.
+
 The image entrypoint runs `aiuditor_service.schema_startup` before serving
-requests. It upgrades only the installed `aiuditor` chain under the shared
+requests. It upgrades only the installed `aiuditor` chain under that
 migration lock, then provisions marketplace tenancy through the tenancy owner.
 On an empty public schema, `upgrade` creates the tenant reference table,
 applies the packaged chain from base to head, and seeds the marketplace tenant
@@ -183,8 +197,11 @@ leaves other owners' migration histories untouched.
 Production applies migrations before shifting traffic. Keep migrations additive
 while the previous image can run. Defer dropping old columns or tables for at
 least one release and until no running or rollback image needs them. A failed
-migration leaves traffic on the previous revision. Roll back by redeploying the
-previous image against the upgraded database.
+migration leaves traffic on the previous revision. Redeploy the previous serving
+image without rerunning its migration job when the upgraded schema remains
+compatible and satisfies that image's startup checks. Verify mode accepts the
+image's revision or a newer AIuditor revision with the required tables. Older
+images that require an exact revision still refuse a newer schema.
 
 PostgreSQL regressions cover fresh bootstrap, repeat startup, adopted-schema
 upgrades alongside foreign tables, and read-only verification after an
