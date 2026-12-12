@@ -40,16 +40,33 @@ jobs:
       contents: read
       packages: write
     outputs:
-      digest: ${{ steps.registry.outputs.digest }}
+      digest: ${{ steps.existing.outputs.digest || steps.registry.outputs.digest }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+      - name: Reuse existing GHCR version tag when already published
+        id: existing
+        env:
+          VERSION_TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          [[ "$VERSION_TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+          channel="ghcr.io/${GITHUB_REPOSITORY,,}/runtime:${VERSION_TAG}"
+          if digest=$(docker buildx imagetools inspect "$channel" --format '{{printf "%s" .Manifest.Digest}}' 2>/dev/null); then
+            printf 'published=true\n' >> "$GITHUB_OUTPUT"
+            printf 'digest=%s\n' "$digest" >> "$GITHUB_OUTPUT"
+            echo "$channel is already published ($digest); skipping rebuild and push" >> "$GITHUB_STEP_SUMMARY"
+          else
+            printf 'published=false\n' >> "$GITHUB_OUTPUT"
+          fi
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d
+        if: steps.existing.outputs.published != 'true'
         with:
           version: '0.11.26'
           python-version: '3.13'
       - name: Confirm declared version matches release tag
+        if: steps.existing.outputs.published != 'true'
         env:
           VERSION_TAG: ${{ github.ref_name }}
         run: |
@@ -57,16 +74,19 @@ jobs:
           [[ "$VERSION_TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
           declared=$(python3 - <<'PY'
           import pathlib, tomllib
-          print(tomllib.loads(pathlib.Path("pyproject.toml").read_bytes())["project"]["version"])
+          print(tomllib.loads(pathlib.Path("pyproject.toml").read_text())["project"]["version"])
           PY
           )
           [[ "v${declared}" == "$VERSION_TAG" ]]
       - name: Validate source and package contracts
+        if: steps.existing.outputs.published != 'true'
         run: bash scripts/check-package.sh
       - name: Build and check AMD64 and ARM64 runtime images
+        if: steps.existing.outputs.published != 'true'
         run: bash scripts/check-runtime-image.sh
       - name: Publish qualified runtime version tag
         id: registry
+        if: steps.existing.outputs.published != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION_TAG: ${{ github.ref_name }}
@@ -88,13 +108,13 @@ jobs:
           printf 'digest=%s\n' "$digest" >> "$GITHUB_OUTPUT"
           echo "$channel publishes qualified tag $VERSION_TAG at $GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
       - name: Verify anonymous access to both qualified platform manifests
-        if: steps.registry.outputs.digest != ''
+        if: steps.existing.outputs.published != 'true' && steps.registry.outputs.digest != ''
         env:
           PUBLISHED_DIGEST: ${{ steps.registry.outputs.digest }}
           PUBLISHED_TAG: ${{ github.ref_name }}
         run: python3 scripts/check-public-container.py
       - name: Remove job-local container tag
-        if: always()
+        if: always() && steps.existing.outputs.published != 'true'
         run: docker image rm "aiuditor:ci-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" >/dev/null 2>&1 || true
 
   acr-qualification:
