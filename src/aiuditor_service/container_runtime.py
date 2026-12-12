@@ -64,7 +64,7 @@ def migrate():
         with engine.begin() as connection:
             if tuple(connection.execute(text("SELECT current_database(), current_user")).one()) != ("aiuditor", "aiuditor_migration"):
                 raise ValueError("Expected the AIuditor migration identity and database")
-            connection.execute(text("SELECT pg_advisory_xact_lock(hashtext('controlplane-owner-migrations'))"))
+            connection.execute(text("SELECT pg_advisory_xact_lock(hashtextextended('aiuditor-owner-migrations', 0))"))
             tables = set(inspect(connection).get_table_names(schema="public"))
             if not tables:
                 connection.execute(CreateTable(Tenant.__table__, include_foreign_key_constraints=[]))
