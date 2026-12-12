@@ -39,12 +39,16 @@ def owner_head():
     return ScriptDirectory.from_config(owner_config()).get_current_head()
 
 
+def lock_owner_migrations(connection):
+    connection.execute(text("SELECT pg_advisory_xact_lock(hashtextextended('aiuditor-owner-migrations', 0))"))
+
+
 def upgrade_schema(url):
     entry = json.loads((ROOT / 'owner.json').read_text())
     engine = _engine(url)
     try:
         with engine.begin() as connection:
-            connection.execute(text("SELECT pg_advisory_xact_lock(hashtext('controlplane-owner-migrations'))"))
+            lock_owner_migrations(connection)
             tables = set(inspect(connection).get_table_names(schema='public'))
             if entry['version_table'] not in tables:
                 raise ValueError(f'{OWNER}: provision the owner schema before service startup')

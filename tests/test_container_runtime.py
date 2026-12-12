@@ -1,5 +1,8 @@
+import json
 import unittest
 from unittest.mock import MagicMock, Mock, call
+
+import pytest
 
 from aiuditor_service.container_runtime import grant_runtime_table
 
@@ -40,43 +43,64 @@ def test_marketplace_resolution(monkeypatch):
 
 
 def test_marketplace_requires_tls():
-    import pytest
     from aiuditor_service.container_runtime import marketplace_tenant
 
     with pytest.raises(ValueError):
         marketplace_tenant("http://auth.example")
 
 
-def test_managed_migration_locks_only_the_aiuditor_database(monkeypatch):
+@pytest.mark.parametrize("mode", ["managed", "startup"])
+def test_migration_entrypoints_lock_the_aiuditor_schema_before_upgrading(monkeypatch, mode):
     from aiuditor_service import container_runtime, schema_startup
     from alembic import command
 
+    url = "postgresql://example/aiuditor"
+    head = schema_startup.owner_head()
+    owner = json.loads((schema_startup.ROOT / "owner.json").read_text())
     connection = Mock()
     identity = Mock()
     identity.one.return_value = ("aiuditor", "aiuditor_migration")
     revision = Mock()
-    revision.all.return_value = [("aiuditor_0071_enforcement_claim",)]
-    connection.execute.side_effect = [identity, Mock(), revision]
+    revision.all.return_value = [(head,)]
+    revision.scalars.return_value.all.return_value = [head]
+
+    identity_query = "SELECT current_database(), current_user"
+    lock_query = "SELECT pg_advisory_xact_lock(hashtextextended('aiuditor-owner-migrations', 0))"
+    revision_query = "SELECT version_num FROM public.alembic_version_aiuditor"
+    expected = [identity_query, lock_query, revision_query] if mode == "managed" else [lock_query, revision_query]
+    results = {identity_query: identity, lock_query: Mock(), revision_query: revision}
+    connection.execute.side_effect = lambda statement: results[str(statement)]
+
+    def assert_locked():
+        queries = [str(entry.args[0]) for entry in connection.execute.call_args_list]
+        assert lock_query in queries
+        return [owner["version_table"], "tenants", *owner["tables"]]
+
+    def upgrade(config, target):
+        queries = [str(entry.args[0]) for entry in connection.execute.call_args_list]
+        assert queries == expected
+        assert config.attributes["connection"] is connection
+        assert target == "head"
+
     engine = MagicMock()
     engine.begin.return_value.__enter__.return_value = connection
-    monkeypatch.setenv("DATABASE_URL", "postgresql://example/aiuditor")
+    monkeypatch.setenv("DATABASE_URL", url)
     monkeypatch.setattr(schema_startup, "_engine", Mock(return_value=engine))
-    monkeypatch.setattr(command, "upgrade", upgrade := Mock())
+    upgrade_mock = Mock(side_effect=upgrade)
+    monkeypatch.setattr(command, "upgrade", upgrade_mock)
     inspector = Mock()
-    inspector.get_table_names.return_value = ["tenants", "alembic_version_aiuditor"]
+    inspector.get_table_names.side_effect = lambda **kwargs: assert_locked()
+    monkeypatch.setattr(schema_startup, "inspect", Mock(return_value=inspector))
     monkeypatch.setattr("sqlalchemy.inspect", Mock(return_value=inspector))
+    monkeypatch.setattr(schema_startup, "ensure_marketplace_tenant", Mock())
     monkeypatch.setattr("controlplane_tenancy.marketplace.ensure_marketplace_tenant", Mock())
     monkeypatch.setattr(container_runtime, "grant_runtime_table", Mock())
 
-    container_runtime.migrate()
+    if mode == "managed":
+        container_runtime.migrate()
+    else:
+        schema_startup.upgrade_schema(url)
 
-    queries = [str(entry.args[0]) for entry in connection.execute.call_args_list]
-    assert queries == [
-        "SELECT current_database(), current_user",
-        "SELECT pg_advisory_xact_lock(hashtextextended('aiuditor-owner-migrations', 0))",
-        "SELECT version_num FROM public.alembic_version_aiuditor",
-    ]
-    upgrade.assert_called_once()
-    assert upgrade.call_args.args[0].attributes["connection"] is connection
-    assert upgrade.call_args.args[1] == "head"
+    upgrade_mock.assert_called_once()
+    engine.begin.assert_called_once()
     engine.dispose.assert_called_once()

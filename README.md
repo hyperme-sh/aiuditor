@@ -1,7 +1,7 @@
 # AIuditor
 
 Policy, approvals, connections, contracts and model-admission service.
-Package `aiuditor-service` 0.1.1; factory `aiuditor_service.app.create_app`;
+Package `aiuditor-service` 0.1.3; factory `aiuditor_service.app.create_app`;
 entry point `python -m aiuditor_service.main`. Runtime routes are described in
 `edge-routes.json`; model-admission guidance is in `docs/private-model-admission.md`.
 
@@ -183,15 +183,16 @@ The service-only Plane contract and its adoption are tracked in
 ### Owner-scoped schema startup
 
 The managed-identity migration job requires the dedicated `aiuditor` database
-and `aiuditor_migration` login. It serializes migrations using AIuditor's own
-transaction-scoped advisory lock. Migration runs precede traffic shifts. For an
-application rollback, redeploy the previous serving image against the compatible
-schema without rerunning its migration job.
-
+and `aiuditor_migration` login. The job and the startup upgrade path use the same
+AIuditor-specific transaction advisory lock within a database. Migration runs
+precede traffic shifts. Rollback requires the installed schema to satisfy the
+previous image's startup checks. Images that verify an exact owner revision
+cannot serve against a newer revision. Newer-revision verification is tracked
+in [#150](https://github.com/hyperme-sh/aiuditor/pull/150).
 
 The image entrypoint runs `aiuditor_service.schema_startup` before serving
-requests. It upgrades only the installed `aiuditor` chain under the shared
-migration lock, then provisions marketplace tenancy through the tenancy owner.
+requests. It upgrades only the installed `aiuditor` chain, then provisions
+marketplace tenancy through the tenancy owner.
 An absent or ambiguous owner revision stops startup; first-time platform/schema
 provisioning remains an explicit deployment operation. It never stamps a mixed
 history, bootstraps an empty database, or validates/upgrades another service's
