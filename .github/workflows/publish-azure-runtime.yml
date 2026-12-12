@@ -36,15 +36,20 @@ jobs:
     steps:
       - name: Resolve the tagged revision and its qualified image
         id: qualified
+        env:
+          INPUT_VERSION: ${{ github.event_name == 'workflow_dispatch' && inputs.version || '' }}
+          WORKFLOW_RUN_TAG: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_branch || '' }}
+          WORKFLOW_RUN_ID: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.id || '' }}
+          WORKFLOW_RUN_SHA: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || '' }}
         shell: bash
         run: |
           set -euo pipefail
           if [[ "${GITHUB_EVENT_NAME}" == workflow_run ]]; then
-            VERSION_TAG="${{ github.event.workflow_run.head_branch }}"
-            PACKAGE_RUN="${{ github.event.workflow_run.id }}"
-            revision="${{ github.event.workflow_run.head_sha }}"
+            VERSION_TAG="$WORKFLOW_RUN_TAG"
+            PACKAGE_RUN="$WORKFLOW_RUN_ID"
+            revision="$WORKFLOW_RUN_SHA"
           else
-            VERSION_TAG="${{ inputs.version }}"
+            VERSION_TAG="$INPUT_VERSION"
             [[ "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$VERSION_TAG" --jq .ref)" == "refs/tags/$VERSION_TAG" ]]
             revision=$(gh api "repos/$GITHUB_REPOSITORY/commits/$VERSION_TAG" --jq .sha)
             PACKAGE_RUN=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/package.yml/runs" \
