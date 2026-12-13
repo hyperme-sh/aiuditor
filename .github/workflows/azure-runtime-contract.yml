@@ -5,13 +5,15 @@ on:
     paths:
       - '.github/workflows/*'
       - 'scripts/test-azure-runtime.py'
-      - 'scripts/publish-test*'
+      - 'scripts/allocate-test-tag.py'
+      - 'scripts/mirror-test-image.sh'
   push:
     branches: [main]
     paths:
       - '.github/workflows/*'
       - 'scripts/test-azure-runtime.py'
-      - 'scripts/publish-test*'
+      - 'scripts/allocate-test-tag.py'
+      - 'scripts/mirror-test-image.sh'
 
 permissions:
   contents: read

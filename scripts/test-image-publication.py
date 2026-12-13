@@ -4,10 +4,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 root = Path(__file__).resolve().parents[1]
-source = (root / '.github/workflows/package.yml').read_text()
-start = source.index('          test "$(docker image inspect "$QUALIFIED_REF"')
-end = source.index('\n      - name: Verify anonymous access', start)
-publish_block = source[start:end]
+publish_block = (root / "scripts/publish-version-image.sh").read_text()
 publish_fake = r'''
 docker() {
   case "$1 $2" in

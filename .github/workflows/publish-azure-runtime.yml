@@ -1,86 +1,112 @@
-name: Publish the qualified runtime version to Azure
-
+name: Publish AIuditor TEST runtime
 on:
-  workflow_run:
-    workflows: [Standalone package]
-    types: [completed]
-  workflow_dispatch:
-    inputs:
-      version:
-        description: Existing authorized vX.Y.Z source tag
-        required: true
-        type: string
-
+  push:
+    branches: [main]
 permissions: {}
 concurrency:
-  group: acr-runtime-version-mirror
+  group: aiuditor-test-publication
   cancel-in-progress: false
+  queue: max
 
 jobs:
-  qualify:
-    if: >-
-      (github.event_name == 'workflow_run' &&
-       github.event.workflow_run.conclusion == 'success' &&
-       startsWith(github.event.workflow_run.head_branch, 'v')) ||
-      github.event_name == 'workflow_dispatch'
+  tag:
+    if: github.repository == 'hyperme-sh/aiuditor'
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
     permissions:
-      actions: read
-      contents: read
-    env:
-      GH_TOKEN: ${{ github.token }}
+      contents: write
     outputs:
-      digest: ${{ steps.qualified.outputs.digest }}
-      version: ${{ steps.qualified.outputs.version }}
+      version: ${{ steps.tag.outputs.version }}
     steps:
-      - name: Resolve the tagged revision and its qualified image
-        id: qualified
-        env:
-          INPUT_VERSION: ${{ github.event_name == 'workflow_dispatch' && inputs.version || '' }}
-          WORKFLOW_RUN_TAG: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_branch || '' }}
-          WORKFLOW_RUN_ID: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.id || '' }}
-          WORKFLOW_RUN_SHA: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || '' }}
-        shell: bash
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+      - id: tag
         run: |
           set -euo pipefail
-          if [[ "${GITHUB_EVENT_NAME}" == workflow_run ]]; then
-            VERSION_TAG="$WORKFLOW_RUN_TAG"
-            PACKAGE_RUN="$WORKFLOW_RUN_ID"
-            revision="$WORKFLOW_RUN_SHA"
+          version=$(python3 scripts/allocate-test-tag.py)
+          printf 'version=%s\n' "$version" >> "$GITHUB_OUTPUT"
+  image:
+    needs: tag
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      digest: ${{ steps.publish.outputs.digest }}
+    env:
+      VERSION_TAG: ${{ needs.tag.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Inspect the immutable version tag
+        id: existing
+        run: |
+          set -euo pipefail
+          ref="ghcr.io/${GITHUB_REPOSITORY,,}/runtime:$VERSION_TAG"
+          if digest=$(docker buildx imagetools inspect "$ref" --format '{{.Manifest.Digest}}' 2>"$RUNNER_TEMP/lookup.err"); then
+            manifests=$(docker buildx imagetools inspect "${ref%:*}@$digest" --raw)
+            platforms=$(jq -cer '
+              select((.manifests | length) == 2) |
+              [.manifests[] | select(.platform.os == "linux")] |
+              map({key: .platform.architecture, value: .digest}) | from_entries |
+              select(keys == ["amd64", "arm64"])
+            ' <<< "$manifests")
+            for child in $(jq -r '.[]' <<< "$platforms"); do
+              docker buildx imagetools inspect "${ref%:*}@$child" --format '{{json .Image}}' |
+                jq -e --arg revision "$GITHUB_SHA" '.config.Labels["org.opencontainers.image.revision"] == $revision' >/dev/null
+            done
+            printf 'digest=%s\n' "$digest" >> "$GITHUB_OUTPUT"
+            printf 'QUALIFIED_PLATFORMS=%s\n' "$platforms" >> "$GITHUB_ENV"
           else
-            VERSION_TAG="$INPUT_VERSION"
-            [[ "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$VERSION_TAG" --jq .ref)" == "refs/tags/$VERSION_TAG" ]]
-            revision=$(gh api "repos/$GITHUB_REPOSITORY/commits/$VERSION_TAG" --jq .sha)
-            PACKAGE_RUN=$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/package.yml/runs" \
-              -f head_sha="$revision" -f event=push -f status=completed \
-              --jq '[.workflow_runs[] | select(.conclusion == "success")][0].id')
-            [[ "$PACKAGE_RUN" =~ ^[1-9][0-9]{0,19}$ ]]
+            case "$(<"$RUNNER_TEMP/lookup.err")" in
+              "ERROR: $ref: not found"|"$ref: not found"|"no such manifest: $ref"|"manifest unknown") ;;
+              *) cat "$RUNNER_TEMP/lookup.err" >&2; exit 1 ;;
+            esac
           fi
-          [[ "$VERSION_TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
-          [[ "$revision" =~ ^[a-f0-9]{40}$ ]]
-          run=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$PACKAGE_RUN")
-          attempt=$(jq -er --arg sha "$revision" '
-            select(.head_sha == $sha and .event == "push"
-                   and .path == ".github/workflows/package.yml" and .conclusion == "success")
-            | .run_attempt | select(type == "number" and . > 0)
-          ' <<< "$run")
-          digest=$(gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/runs/$PACKAGE_RUN/attempts/$attempt/jobs" |
-            jq -er '[.[].jobs[] | select(.conclusion == "success" and (.name | test("^Qualified OCI sha256:[a-f0-9]{64}$")))
-              | .name | sub("^Qualified OCI "; "")] | select(length == 1) | .[0]')
-          printf 'digest=%s\n' "$digest" >> "$GITHUB_OUTPUT"
-          printf 'version=%s\n' "$VERSION_TAG" >> "$GITHUB_OUTPUT"
-          printf 'Qualified %s at %s by [build attempt %s](%s/%s/actions/runs/%s/attempts/%s), digest %s.\n' \
-            "$VERSION_TAG" "$revision" "$attempt" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$PACKAGE_RUN" "$attempt" "$digest" >> "$GITHUB_STEP_SUMMARY"
-
-  publish:
-    if: github.event_name == 'workflow_run' || github.event_name == 'workflow_dispatch'
-    needs: qualify
+      - name: Build and check AMD64 and ARM64 runtime images
+        if: steps.existing.outputs.digest == ''
+        run: bash scripts/check-runtime-image.sh
+      - name: Publish the immutable GHCR image
+        id: publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXISTING_DIGEST: ${{ steps.existing.outputs.digest }}
+        run: |
+          set -euo pipefail
+          if [[ -n "$EXISTING_DIGEST" ]]; then
+            printf 'digest=%s\n' "$EXISTING_DIGEST" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          bash scripts/publish-version-image.sh
+      - name: Verify anonymous access to both platform manifests
+        env:
+          PUBLISHED_DIGEST: ${{ steps.publish.outputs.digest }}
+          PUBLISHED_TAG: ${{ needs.tag.outputs.version }}
+        run: python3 scripts/check-public-container.py
+  mirror:
+    needs: [tag, image]
     permissions:
       contents: read
       packages: write
       id-token: write
     uses: ./.github/workflows/publish-azure-runtime-image.yml
     with:
-      version: ${{ needs.qualify.outputs.version }}
-      digest: ${{ needs.qualify.outputs.digest }}
+      version: ${{ needs.tag.outputs.version }}
+      digest: ${{ needs.image.outputs.digest }}
+  dispatch:
+    needs: [tag, mirror]
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Notify Infra of the TEST publication
+        env:
+          GH_TOKEN: ${{ secrets.INFRA_TEST_DISPATCH_TOKEN }}
+          VERSION_TAG: ${{ needs.tag.outputs.version }}
+        run: |
+          set -euo pipefail
+          : "${GH_TOKEN:?Configure the Infra TEST repository dispatch credential}"
+          gh api --method POST repos/FyberLabs/infra/dispatches \
+            -f event_type=service-tag-published \
+            -f "client_payload[repo]=$GITHUB_REPOSITORY" \
+            -f "client_payload[tag]=$VERSION_TAG"

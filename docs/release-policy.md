@@ -10,20 +10,15 @@ PR unit and contract checks and clean review determine issue completion. Full
 integration remains in scheduled CI; failures become new issues rather than
 holding implemented issues open. Development checks require no prior release.
 
-PR and main checks use read-only permissions. All jobs use GitHub-hosted
-runners. Merged main builds validate source/package contracts and the Linux AMD64
-and ARM64 runtime images without publishing. Authorized `vX.Y.Z` git tags publish
-both tested manifests in one index under `ghcr.io/hyperme-sh/aiuditor/runtime:vX.Y.Z`.
-Only the semver-tag publication job has registry write permission. The publication
-step verifies the local index, tag authority and declared package version before
-updating the version tag. Source revision and image identity are diagnostic
-checks, not pins imposed on deployed services or their peers.
+PR checks are read-only and run on GitHub-hosted runners. Each main push
+allocates the next patch of the major.minor in `VERSION`. The same workflow
+publishes the Linux AMD64 and ARM64 runtime in GHCR and mirrors the exact
+manifest into ACR. Both registries receive the immutable `vX.Y.Z` and the
+`latest` pointer. Infra resolves the published TEST pointer to a semver tag
+and deploys it using patch-compatible contracts.
 
-Running TEST services reference the selected semver runtime tag with
-patch-compatible contracts. Do not require matching peer builds, manual digest
-updates, or moving channels. No package archives, Actions artifacts, bundle
-releases or test prereleases are published. Temporary wheel/source-archive builds
-remain part of package validation and are discarded.
+The Git tag identifies the container release. The image reports its source
+revision for diagnostics. Temporary package builds stay within CI.
 
 ## Production and authority
 

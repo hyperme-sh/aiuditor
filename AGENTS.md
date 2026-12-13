@@ -39,7 +39,7 @@ tag operations or production promotion. Preserve historical releases and tags.
 Development validation must work without a prior stable release. Use immutable
 source revisions, fresh artifacts and consistent dependency locks. Never invent
 baseline digests or substitute a development snapshot for an accepted stable
-release. See the release policy for the existing automated admission contract.
+release. See the release policy for automatic TEST publication.
 
 Do not add required reviewers, branch protections, approval rulesets, environment
 approvals, CODEOWNERS approval requirements, or release/deployment approval gates
@@ -54,8 +54,7 @@ This repository is public. Every job uses GitHub-hosted `ubuntu-24.04` runners.
 Never route public pull requests to private runners or let
 untrusted pull-request code receive publication or deployment credentials.
 
-Pull requests run read-only checks without registry credentials. Only authorized
-`vX.Y.Z` tag builds publish the GHCR runtime image for that version. Expose the
+Pull requests run read-only checks without registry credentials. Only main pushes automatically publish the next TEST runtime version. Expose the
 registry token only to the publication step, after validation; that step must not
 execute application code. Never use pull_request_target to run contributor code
 with write access. Do not upload package archives, publish bundle releases, or

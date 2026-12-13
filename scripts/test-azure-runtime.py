@@ -1,9 +1,9 @@
 # Exercise registry version creation without any registry or Azure access.
 
 from pathlib import Path
+import runpy
 import subprocess
 import tempfile
-import textwrap
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -12,41 +12,40 @@ PUBLISH = (ROOT / '.github/workflows/publish-azure-runtime-image.yml').read_text
 
 
 class AzureRuntimeContract(unittest.TestCase):
-    def test_publication_uses_the_qualified_image_for_the_requested_tag(self):
-        trigger, jobs = WORKFLOW.split('\njobs:\n')
-        qualify, publish = jobs.split('\n  publish:\n')
-        self.assertIn('workflow_run:', trigger)
-        self.assertIn('workflows: [Standalone package]', trigger)
-        self.assertIn('  workflow_dispatch:', trigger)
-        self.assertNotIn('pull_request', trigger)
-        self.assertNotIn('test_run', trigger)
-        self.assertIn('startsWith(github.event.workflow_run.head_branch,', qualify)
-        self.assertIn('.head_sha == $sha', qualify)
-        self.assertIn('.path == ".github/workflows/package.yml"', qualify)
-        self.assertIn('.conclusion == "success"', qualify)
-        self.assertIn('Qualified OCI', qualify)
-        self.assertNotIn('packages: write', qualify)
-        self.assertIn('uses: ./.github/workflows/publish-azure-runtime-image.yml', publish)
-        self.assertIn('digest: ${{ needs.qualify.outputs.digest }}', publish)
-        self.assertIn("github.event_name == 'workflow_run'", PUBLISH)
-        self.assertIn("github.event_name == 'workflow_dispatch'", PUBLISH)
-        self.assertIn('github.workflow_ref == format(', PUBLISH)
-        self.assertIn('environment: acr-runtime-release', PUBLISH)
-        self.assertNotIn('attestation', WORKFLOW + PUBLISH)
-        self.assertNotIn('gh release', WORKFLOW + PUBLISH)
+    def test_publication_runs_only_for_main_push_and_mirrors_before_dispatch(self):
+        trigger = WORKFLOW.split("permissions:", 1)[0]
+        self.assertIn("branches: [main]", trigger)
+        self.assertNotIn("tags:", trigger)
+        self.assertNotIn("workflow_dispatch:", trigger)
+        self.assertNotIn("workflow_run:", trigger)
+        self.assertIn("queue: max", WORKFLOW)
+        self.assertIn("needs: [tag, image]", WORKFLOW)
+        self.assertIn("needs: [tag, mirror]", WORKFLOW)
+        self.assertIn("event_type=service-tag-published", WORKFLOW)
+        self.assertIn("environment: acr-runtime-release", PUBLISH)
+        self.assertIn("scripts/mirror-test-image.sh", PUBLISH)
+        self.assertNotIn("gh release", WORKFLOW + PUBLISH)
+
+    def test_release_line_numbers_and_retry(self):
+        select_tag = runpy.run_path(ROOT / "scripts/allocate-test-tag.py")["select_tag"]
+        tags = ["v0.1.2", "v0.1.9", "v0.1.10", "v0.1.11-rc.1", "v0.2.20", "v0.1.099"]
+        self.assertEqual(select_tag("0.1", tags, []), ("v0.1.11", True))
+        self.assertEqual(select_tag("0.1", tags, ["v0.1.9"]), ("v0.1.9", False))
+        self.assertEqual(select_tag("0.3", tags, []), ("v0.3.0", True))
+        with self.assertRaises(ValueError):
+            select_tag("0.1.5", tags, [])
+        with self.assertRaises(ValueError):
+            select_tag("0.1", tags, ["v0.1.2", "v0.1.9"])
 
     def test_version_copy_distinguishes_missing_drift_and_provider_failure(self):
-        definitions = PUBLISH.split('          manifest_digest() {\n', 1)[1]
-        definitions = definitions.split('          [[ "$(manifest_digest "$source")"', 1)[0]
-        script = textwrap.dedent('          manifest_digest() {\n' + definitions)
-        # Some owners publish their own GHCR version before the Azure mirror.
-        # The test only exercises the target creation function.
-        script = script.partition('ensure_version "$source"')[0]
+        script = (ROOT / "scripts/mirror-test-image.sh").read_text()
+        definitions = script[script.index("digest_of()"):script.index('[[ "$(digest_of "$source_ref:$version")"')]
         mock = r'''
 docker() {
   case "$1 $2 $3" in
     'buildx imagetools inspect')
-      [[ "$6" == '{{printf "%s" .Manifest.Digest}}' ]] || return 8
+      [[ "$6" == '{{.Manifest.Digest}}' ]] || return 8
+      if [[ -f "$CALLS" ]]; then printf '%s\n' "$DIGEST"; return; fi
       case "$STATUS" in
         exact) printf '%s\n' "$DIGEST";;
         drift) printf 'sha256:%064d\n' 2;;
@@ -66,9 +65,10 @@ docker() {
                     calls = Path(temp) / status
                     result = subprocess.run(
                         ['bash', '-euo', 'pipefail', '-c',
-                         mock + script + '\nensure_version "fixture.azurecr.io/test:v1.2.3"'],
+                         mock + definitions + '\nensure_version "fixture.azurecr.io/test:v1.2.3"'],
                         env={'STATUS': status, 'DIGEST': 'sha256:' + 'a' * 64,
-                             'DOCKER_CONFIG': temp, 'CALLS': str(calls)},
+                             'DOCKER_CONFIG': temp, 'digest': 'sha256:' + 'a' * 64,
+                             'source_ref': 'fixture.example.org/image', 'CALLS': str(calls)},
                         capture_output=True, text=True, check=False,
                     )
                     self.assertEqual(result.returncode == 0, success, result.stderr)
