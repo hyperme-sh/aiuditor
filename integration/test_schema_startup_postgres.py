@@ -196,19 +196,22 @@ def test_service_bundle_upgrades_adopted_rows_and_refuses_missing_receipt_table(
         engine.dispose()
 
 
-@pytest.mark.parametrize('state', ['ready', 'outdated', 'missing_table', 'unprovisioned'])
+@pytest.mark.parametrize('state', ['ready', 'ahead', 'outdated', 'missing_table', 'unprovisioned'])
 def test_witness_checks_schema_with_select_only_role(isolated_owner_db, monkeypatch, state):
     """An installed witness cannot stamp, upgrade, seed, or repair the owner DB."""
     import json
     url = isolated_owner_db
     if state != 'unprovisioned':
-        provision_owner(url, revision='aiuditor_0053_baseline' if state == 'outdated' else 'head')
+        provision_owner(url, revision='aiuditor_0070_crawl_lease' if state == 'outdated' else 'head')
         if state != 'outdated':
             schema_startup.upgrade_schema(url)
     admin = create_engine(url)
     role = 'witness_read_' + uuid.uuid4().hex
     try:
         with admin.begin() as db:
+            if state == 'ahead':
+                db.execute(text('CREATE TABLE aiuditor_0072_additive (id integer PRIMARY KEY)'))
+                db.execute(text("UPDATE public.alembic_version_aiuditor SET version_num='aiuditor_0072_additive'"))
             if state == 'missing_table':
                 db.execute(text('DROP TABLE aiuditor_parent_snapshots'))
             db.execute(text(f'CREATE ROLE "{role}" NOLOGIN NOSUPERUSER NOBYPASSRLS'))
@@ -228,7 +231,7 @@ def test_witness_checks_schema_with_select_only_role(isolated_owner_db, monkeypa
         monkeypatch.setattr(schema_startup, '_engine', lambda _: readonly)
         monkeypatch.setenv('AIUDITOR_ROLE', 'witness')
         monkeypatch.setenv('DATABASE_URL', url)
-        if state == 'ready':
+        if state in ('ready', 'ahead'):
             assert schema_startup.main() == 0
         else:
             with pytest.raises(ValueError, match='provision|missing required owner tables'):

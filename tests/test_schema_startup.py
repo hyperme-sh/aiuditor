@@ -1,3 +1,6 @@
+import json
+from unittest.mock import MagicMock
+
 import pytest
 from aiuditor_service import schema_startup
 
@@ -16,6 +19,56 @@ def test_memory_witness_entrypoint_never_opens_database(monkeypatch, url):
     monkeypatch.setenv('DATABASE_URL', url)
     monkeypatch.setattr(schema_startup, '_engine', lambda *_: pytest.fail('memory witness opened a database'))
     assert schema_startup.main() == 0
+
+
+@pytest.mark.parametrize(
+    ('revisions', 'missing_table', 'error'),
+    [
+        (['aiuditor_0071_enforcement_claim'], False, None),
+        (['aiuditor_0072_additive'], False, None),
+        (['aiuditor_0070_crawl_lease'], False, 'provision the candidate owner revision'),
+        (['aiuditor_0072_additive'], True, 'missing tables'),
+        ([], False, 'exactly one owner revision'),
+        (['aiuditor_0071_enforcement_claim', 'aiuditor_0072_additive'], False, 'exactly one owner revision'),
+    ],
+)
+def test_sql_witness_checks_schema_compatibility(monkeypatch, revisions, missing_table, error):
+    engine = MagicMock()
+    connection = engine.begin.return_value.__enter__.return_value
+
+    def execute(statement):
+        sql = str(statement)
+        if sql == 'SET TRANSACTION READ ONLY':
+            return None
+        assert sql == 'SELECT version_num FROM public.alembic_version_aiuditor'
+        result = MagicMock()
+        result.scalars.return_value.all.return_value = revisions
+        return result
+
+    connection.execute.side_effect = execute
+    entry = json.loads((schema_startup.ROOT / 'owner.json').read_text())
+    tables = set(entry['tables']) | {entry['version_table']}
+    if missing_table:
+        tables.remove('aiuditor_parent_snapshots')
+    inspector = MagicMock()
+    inspector.get_table_names.return_value = sorted(tables)
+    monkeypatch.setattr(schema_startup, 'inspect', lambda _: inspector)
+    monkeypatch.setattr(schema_startup, '_engine', lambda _: engine)
+    monkeypatch.setenv('AIUDITOR_ROLE', 'witness')
+    monkeypatch.setenv('DATABASE_URL', 'postgresql://witness@localhost/owner')
+
+    if error:
+        with pytest.raises(ValueError, match=error):
+            schema_startup.main()
+    else:
+        assert schema_startup.main() == 0
+
+    statements = [str(call.args[0]) for call in connection.execute.call_args_list]
+    assert statements == [
+        'SET TRANSACTION READ ONLY',
+        'SELECT version_num FROM public.alembic_version_aiuditor',
+    ]
+    engine.dispose.assert_called_once()
 
 
 def test_invalid_role_is_refused_before_opening_database(monkeypatch):
@@ -60,7 +113,7 @@ def test_container_startup_module_accepts_database_free_witness(monkeypatch):
 
 
 def test_packaged_bundle_retains_frozen_baseline_and_only_owner_chain():
-    import hashlib, json
+    import hashlib
     from alembic.script import ScriptDirectory
     config = schema_startup.owner_config()
     script = ScriptDirectory.from_config(config)

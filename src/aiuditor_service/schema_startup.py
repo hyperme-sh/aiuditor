@@ -88,8 +88,15 @@ def check_witness_schema(url):
             if entry['version_table'] not in tables:
                 raise ValueError('witness: provision the owner schema before startup')
             revisions = connection.execute(text('SELECT version_num FROM public.alembic_version_aiuditor')).scalars().all()
-            if revisions != [owner_head()]:
-                raise ValueError('witness: provision the candidate owner revision before startup')
+            if len(revisions) != 1:
+                raise ValueError('witness: provision exactly one owner revision before startup')
+            script = ScriptDirectory.from_config(owner_config())
+            head = script.get_current_head()
+            revision = revisions[0]
+            if revision != head:
+                if not revision_missing(script, revision):
+                    raise ValueError('witness: provision the candidate owner revision before startup')
+                require_owner_ahead(revision, head, entry['tables'], tables)
             missing = sorted(set(entry['tables']) - tables)
             if missing:
                 raise ValueError(f'witness: schema is missing required owner tables: {missing}')
