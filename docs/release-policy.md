@@ -10,20 +10,17 @@ PR unit and contract checks and clean review determine issue completion. Full
 integration remains in scheduled CI; failures become new issues rather than
 holding implemented issues open. Development checks require no prior release.
 
-PR and main checks use read-only permissions. All jobs use GitHub-hosted
-runners. Merged main builds validate source/package contracts and the Linux AMD64
-and ARM64 runtime images without publishing. Authorized `vX.Y.Z` git tags publish
-both tested manifests in one index under `ghcr.io/hyperme-sh/aiuditor/runtime:vX.Y.Z`.
-Only the semver-tag publication job has registry write permission. The publication
-step verifies the local index, tag authority and declared package version before
-updating the version tag. Source revision and image identity are diagnostic
-checks, not pins imposed on deployed services or their peers.
+PR checks are read-only. All jobs use GitHub-hosted runners. Qualified main
+builds publish the Linux AMD64 and ARM64 runtime index to the moving
+`ghcr.io/hyperme-sh/aiuditor/runtime:test` channel. Authorized `vX.Y.Z` git tags
+publish the corresponding release index under
+`ghcr.io/hyperme-sh/aiuditor/runtime:vX.Y.Z`. Publication verifies the
+qualified local image and that its source is authorized for the target tag.
 
-Running TEST services reference the selected semver runtime tag with
-patch-compatible contracts. Do not require matching peer builds, manual digest
-updates, or moving channels. No package archives, Actions artifacts, bundle
-releases or test prereleases are published. Temporary wheel/source-archive builds
-remain part of package validation and are discarded.
+TEST deployments follow the moving channel and preserve compatibility with
+peer services. Source revision and image identity are diagnostic evidence.
+No package archives, Actions artifacts, bundle releases or test prereleases
+are published. Temporary wheel/source-archive builds are discarded.
 
 ## Production and authority
 

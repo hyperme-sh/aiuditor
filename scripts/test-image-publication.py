@@ -1,11 +1,12 @@
-"""Exercise semver runtime publication conditions without a registry."""
+"""Exercise stable and moving TEST publication conditions without a registry."""
 import os
 from pathlib import Path
 import subprocess
 import tempfile
 root = Path(__file__).resolve().parents[1]
 source = (root / '.github/workflows/package.yml').read_text()
-start = source.index('          test "$(docker image inspect "$QUALIFIED_REF"')
+stable_step = source.index('      - name: Publish qualified runtime version tag')
+start = source.index('          test "$(docker image inspect "$QUALIFIED_REF"', stable_step)
 end = source.index('\n      - name: Verify anonymous access', start)
 publish_block = source[start:end]
 publish_fake = r'''
@@ -43,4 +44,28 @@ with tempfile.TemporaryDirectory() as directory:
         assert (result.returncode==0)==success,(name,result.stderr)
         assert calls.exists()==pushed,(name,result.stdout,result.stderr)
         assert output.exists() == (success and pushed), name
-print('Semver runtime publication passed qualification, source and index identity cases')
+    moving_start = source.index('          # Superseded main builds')
+    moving_end = source.index('\n      - name: Verify anonymous access', moving_start)
+    moving_block = source[moving_start:moving_end]
+    for name, current, pushed in [
+        ('current-main', revision, True),
+        ('superseded-main', 'b' * 40, False),
+    ]:
+        calls = Path(directory) / name
+        result = subprocess.run(
+            ['bash', '-euo', 'pipefail', '-c',
+             'gh() { printf "%s\\n" "$CURRENT_MAIN"; }\n' + publish_fake + moving_block],
+            env=dict(os.environ, CURRENT_MAIN=current, IMAGE_REVISION=revision,
+                     IMAGE_ID=qualified, GITHUB_SHA=revision, GITHUB_REPOSITORY='example/aiuditor',
+                     QUALIFIED_REF='aiuditor:ci-1-1', QUALIFIED_ID=qualified, RUNNER_TEMP=directory,
+                     GH_TOKEN='fixture-only', GITHUB_ACTOR='fixture', PUSH_DIGEST=qualified,
+                     VERSION_TAG='test', GITHUB_OUTPUT=str(Path(directory) / 'moving-output'),
+                     GITHUB_STEP_SUMMARY=str(Path(directory) / 'summary'), CALLS=str(calls)),
+            cwd=directory, capture_output=True, text=True,
+        )
+        assert result.returncode == 0, (name, result.stderr)
+        assert calls.exists() == pushed, name
+        if pushed:
+            assert 'ghcr.io/example/aiuditor/runtime:test tracks qualified main' in (
+                Path(directory) / 'summary').read_text()
+print('Stable and moving TEST publication checks passed')

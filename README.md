@@ -139,12 +139,9 @@ to restore classified-human approval requirements. Do not enable it in productio
 
 ## Release channels
 
-Runtime images publish to GHCR only when an authorized `vX.Y.Z` git tag is pushed.
-The image tag equals the git tag and matches the `pyproject.toml` version for that
-revision. Merged main and pull requests build and test without registry write access.
-No Actions artifacts, moving channels, `test-<sha>` tags, or package releases are
-published. Production promotion requires explicit authorization for its target.
-Historical releases stay intact.
+Qualified merges to main advance the moving GHCR `runtime:test` image.
+Production promotion and `vX.Y.Z` publication require explicit authorization.
+The stable image tag matches the `pyproject.toml` version declared by the git tag.
 
 ## Standalone runtime image
 
@@ -160,14 +157,10 @@ The runtime runs as UID/GID 65532, contains installed distributions rather than
 source checkouts, and receives no dependency credential. The startup command
 applies the installed owner schema and marketplace tenancy provisioning before
 starting the service. Supply runtime database and service configuration separately.
-The build imports the application with networking disabled. PRs and merged main run
-package and owner-contract checks without registry write access. Main builds check the
-runtime container on Linux AMD64 and ARM64 without publishing. An authorized `vX.Y.Z`
-tag publishes both checked images under
-`ghcr.io/hyperme-sh/aiuditor/runtime:vX.Y.Z`.
-Deployments and TEST both select the runtime by that semver image tag, without digest
-pins or moving channels. Existing-database adoption still requires schema compatibility.
-
+The build imports the application with networking disabled. PRs run package
+and runtime image validation with read-only permissions. TEST deployments follow
+`ghcr.io/hyperme-sh/aiuditor/runtime:test`. Existing-database adoption requires
+schema compatibility.
 
 ### Internal prompt evaluation
 
@@ -276,9 +269,8 @@ Authorized `vX.Y.Z` tags publish an image index at
 `ghcr.io/hyperme-sh/aiuditor/runtime:vX.Y.Z` for `linux/amd64` and `linux/arm64`.
 Consumers use the same semver tag on both architectures. Each image reports its
 source revision for diagnostics.
-PR and main checks are read-only. All jobs use GitHub-hosted runners. Only the
-semver-tag publication job can push to GHCR. It verifies the built image and tag
-authority before updating the version tag.
+All jobs use GitHub-hosted runners. Publication verifies the built image and
+source authority before advancing the TEST channel or publishing a stable tag.
 No Actions artifacts, package bundles or test prereleases are published. Package
 checks use temporary wheel/source-archive files that are removed after validation.
 
