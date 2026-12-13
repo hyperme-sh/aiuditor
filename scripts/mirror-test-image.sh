@@ -49,4 +49,5 @@ copy "$target_ref:latest"
 copy "$source_ref:latest"
 [[ "$(digest_of "$target_ref:$version")" == "$digest" ]]
 [[ "$(digest_of "$source_ref:$version")" == "$digest" ]]
+printf 'advanced=true\n' >> "$GITHUB_OUTPUT"
 printf 'Verified %s and latest in GHCR and ACR (%s)\n' "$version" "$digest" >> "$GITHUB_STEP_SUMMARY"

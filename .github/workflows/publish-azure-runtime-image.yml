@@ -2,6 +2,9 @@ name: Mirror the AIuditor TEST runtime
 
 on:
   workflow_call:
+    outputs:
+      advanced:
+        value: ${{ jobs.publish.outputs.advanced }}
     inputs:
       version:
         required: true
@@ -14,6 +17,8 @@ permissions: {}
 
 jobs:
   publish:
+    outputs:
+      advanced: ${{ steps.mirror.outputs.advanced }}
     if: github.repository == 'hyperme-sh/aiuditor' && github.event_name == 'push' && github.ref == 'refs/heads/main'
     environment: acr-runtime-release
     runs-on: ubuntu-24.04
@@ -41,6 +46,7 @@ jobs:
           tenant-id: ${{ vars.AZURE_TENANT_ID }}
           subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
       - name: Copy the version and verify both registry manifests
+        id: mirror
         env:
           ACR_NAME: ${{ vars.ACR_NAME }}
           GH_TOKEN: ${{ github.token }}

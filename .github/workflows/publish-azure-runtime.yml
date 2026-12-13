@@ -9,7 +9,23 @@ concurrency:
   queue: max
 
 jobs:
+  validate:
+    if: github.repository == 'hyperme-sh/aiuditor'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d
+        with:
+          version: '0.11.26'
+          python-version: '3.13'
+      - name: Validate source and package contracts
+        run: bash scripts/check-package.sh
   tag:
+    needs: validate
     if: github.repository == 'hyperme-sh/aiuditor'
     runs-on: ubuntu-24.04
     permissions:
@@ -97,6 +113,7 @@ jobs:
       digest: ${{ needs.image.outputs.digest }}
   dispatch:
     needs: [tag, mirror]
+    if: needs.mirror.outputs.advanced == 'true'
     runs-on: ubuntu-24.04
     steps:
       - name: Notify Infra of the TEST publication
