@@ -271,8 +271,8 @@ Consumers use the same semver tag on both architectures. Each image reports its
 source revision for diagnostics.
 All jobs use GitHub-hosted runners. Publication verifies the built image and
 source authority before advancing the TEST channel or publishing a stable tag.
-No Actions artifacts, package bundles or test prereleases are published. Package
-checks use temporary wheel/source-archive files that are removed after validation.
+The TEST publisher receives the qualified image through a short-lived workflow
+artifact. Package bundles and test prereleases are excluded from publication.
 
 ### Allocating an existing host connection
 

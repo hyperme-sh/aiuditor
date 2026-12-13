@@ -19,8 +19,9 @@ qualified local image and that its source is authorized for the target tag.
 
 TEST deployments follow the moving channel and preserve compatibility with
 peer services. Source revision and image identity are diagnostic evidence.
-No package archives, Actions artifacts, bundle releases or test prereleases
-are published. Temporary wheel/source-archive builds are discarded.
+The TEST publisher receives a one-day job artifact containing the qualified
+image and runs on a fresh runner. No package archives, bundle releases or
+test prereleases are published. Temporary wheel/source-archive builds are discarded.
 
 ## Production and authority
 

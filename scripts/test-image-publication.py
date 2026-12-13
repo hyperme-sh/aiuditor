@@ -44,8 +44,12 @@ with tempfile.TemporaryDirectory() as directory:
         assert (result.returncode==0)==success,(name,result.stderr)
         assert calls.exists()==pushed,(name,result.stdout,result.stderr)
         assert output.exists() == (success and pushed), name
+    qualify_job = source[source.index('  qualify:'):source.index('  publish-test:')]
+    publish_job = source[source.index('  publish-test:'):source.index('  verify-test:')]
+    assert 'packages: write' not in qualify_job
+    assert 'packages: write' in publish_job and 'actions/checkout' not in publish_job
     moving_start = source.index('          # Superseded main builds')
-    moving_end = source.index('\n      - name: Verify anonymous access', moving_start)
+    moving_end = source.index('\n  verify-test:', moving_start)
     moving_block = source[moving_start:moving_end]
     for name, current, pushed in [
         ('current-main', revision, True),

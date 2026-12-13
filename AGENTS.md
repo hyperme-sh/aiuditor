@@ -57,7 +57,7 @@ untrusted pull-request code receive publication or deployment credentials.
 Pull requests run read-only checks without registry credentials. Qualified main
 builds publish the moving GHCR `runtime:test` channel. Authorized `vX.Y.Z` tag
 builds publish the matching release image. Expose the registry token only to
-the publication step after validation. That step must not
+the publication step on a separate runner after TEST validation. That step must not
 execute application code. Never use pull_request_target to run contributor code
 with write access. Do not upload package archives, publish bundle releases, or
 pin running services.
