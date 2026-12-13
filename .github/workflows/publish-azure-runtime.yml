@@ -48,28 +48,65 @@ jobs:
     permissions:
       contents: read
       packages: write
+      actions: read
     outputs:
-      digest: ${{ steps.publish.outputs.digest }}
+      digest: ${{ steps.recover.outputs.digest || steps.publish.outputs.digest }}
     env:
       VERSION_TAG: ${{ needs.tag.outputs.version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+      - name: Recover the image published earlier in this run
+        id: recover
+        if: github.run_attempt > 1
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GHCR_IMAGE: ghcr.io/hyperme-sh/aiuditor/runtime
+          VERSION_TAG: ${{ needs.tag.outputs.version }}
+          PUBLICATION_JOB_NAME: Published AIuditor runtime
+        run: bash scripts/recover-version-image.sh
       - name: Build and check AMD64 and ARM64 runtime images
+        if: steps.recover.outputs.digest == ''
         run: bash scripts/check-runtime-image.sh
       - name: Publish the immutable GHCR image
         id: publish
+        if: steps.recover.outputs.digest == ''
         env:
           GH_TOKEN: ${{ github.token }}
         run: bash scripts/publish-version-image.sh
+  evidence:
+    needs: image
+    name: Published AIuditor runtime ${{ needs.image.outputs.digest }}
+    runs-on: ubuntu-24.04
+    permissions: {}
+    steps:
+      - env:
+          DIGEST: ${{ needs.image.outputs.digest }}
+        run: '[[ "$DIGEST" =~ ^sha256:[a-f0-9]{64}$ ]]'
+  verify:
+    needs: [tag, image]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
       - name: Verify anonymous access to both platform manifests
         env:
-          PUBLISHED_DIGEST: ${{ steps.publish.outputs.digest }}
+          PUBLISHED_DIGEST: ${{ needs.image.outputs.digest }}
           PUBLISHED_TAG: ${{ needs.tag.outputs.version }}
-        run: python3 scripts/check-public-container.py
+        run: |
+          set -euo pipefail
+          [[ "$PUBLISHED_DIGEST" =~ ^sha256:[a-f0-9]{64}$ ]]
+          index=$(docker buildx imagetools inspect "ghcr.io/${GITHUB_REPOSITORY,,}/runtime@$PUBLISHED_DIGEST" --raw)
+          export QUALIFIED_PLATFORMS
+          QUALIFIED_PLATFORMS=$(jq -ce '[.manifests[] | select(.platform.os == "linux")] |
+            map({key: .platform.architecture, value: .digest}) | from_entries' <<< "$index")
+          python3 scripts/check-public-container.py
   mirror:
-    needs: [tag, image]
+    needs: [tag, image, verify, evidence]
     permissions:
       contents: read
       packages: write
