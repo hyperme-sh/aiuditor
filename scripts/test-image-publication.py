@@ -48,6 +48,9 @@ with tempfile.TemporaryDirectory() as directory:
     publish_job = source[source.index('  publish-test:'):source.index('  verify-test:')]
     assert 'packages: write' not in qualify_job
     assert 'packages: write' in publish_job and 'actions/checkout' not in publish_job
+    assert 'artifact-ids: ${{ needs.qualify.outputs.artifact_id }}' in publish_job
+    assert 'QUALIFIED_REF: ${{ needs.qualify.outputs.image_ref }}' in publish_job
+    assert 'run_attempt' not in publish_job and 'GITHUB_RUN_ATTEMPT' not in publish_job
     moving_start = source.index('          # Superseded main builds')
     moving_end = source.index('\n  verify-test:', moving_start)
     moving_block = source[moving_start:moving_end]
