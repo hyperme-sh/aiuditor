@@ -117,10 +117,23 @@ async def transaction(tenant, response):
 
 
 async def approver(session, tenant, subject, request=None):
-    if os.environ.get('USER_SCOPED_AUTHORITY_REQUIRED')=='1':
-        if request is None:raise HTTPException(403,'Verified interactive request required')
+    scoped = os.environ.get("USER_SCOPED_AUTHORITY_REQUIRED") == "1"
+    plane_origin = os.environ.get("AIUDITOR_TENANCY_PLANE_URL")
+    if plane_origin is not None:
+        if not scoped:
+            raise HTTPException(503, "Plane tenancy requires scoped User authority")
+        if request is None:
+            raise HTTPException(403, "Verified interactive request required")
+        from aiuditor_service.approval_authority import require_plane_approval
+
+        await require_plane_approval(request, tenant, subject, plane_origin)
+        return
+    if scoped:
+        if request is None:
+            raise HTTPException(403, "Verified interactive request required")
         from aiuditor_service.approval_authority import require_current_approval
-        await require_current_approval(request,tenant,subject)
+
+        await require_current_approval(request, tenant, subject)
         return
     for role in ("auditor", "admin"):
         if (

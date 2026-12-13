@@ -1,11 +1,21 @@
 # Current approval authority
 
-With `USER_SCOPED_AUTHORITY_REQUIRED=1`, AIuditor forwards the verified interactive
-caller's bearer to User's `approval.resolve` check over HTTPS. Configure
-`USER_AUTHORITY_URL` and the optional private `USER_AUTHORITY_CA_FILE`. The reply
-must bind nonce, action, tenant and subject and explicitly allow the action.
-No User role SQL, caller role header or service-key impersonation grants approval.
-Current ban, identity, network and tenant state remains owned by User.
+Set `AIUDITOR_TENANCY_PLANE_URL` to the HTTPS origin of a Plane deployment
+with [the tenant-authority API](https://github.com/hyperme-sh/plane/pull/20).
+Set `USER_SCOPED_AUTHORITY_REQUIRED=1` so approval decisions continue to use
+User's scoped policy. Set `AIUDITOR_TENANCY_PLANE_CA_FILE` if the Plane uses a
+private CA. AIuditor forwards the verified tenant session and a matching
+tenant header. It requires a version 1 response for the same tenant and
+subject with all of `tenant_active`, `member_active` and `approval_allowed`
+set to true. AIuditor reads current facts for each decision without caching.
+Denial or an unavailable Plane stops the decision.
+
+With only `USER_SCOPED_AUTHORITY_REQUIRED=1`, AIuditor uses User's
+`approval.resolve` check directly. Its reply binds nonce, action, tenant and
+subject. Configure `USER_AUTHORITY_URL` and the optional private
+`USER_AUTHORITY_CA_FILE` for User, including organization authority actions.
+Verify the intended approvers under User's scoped policy before switching
+a deployment that relies on legacy auditor-only grants.
 
 The existing local interactive authentication, account classification, witness
 write refusal and human-subject checks still run first. The explicit TEST waiver
