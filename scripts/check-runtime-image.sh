@@ -20,7 +20,7 @@ sudo systemctl restart docker
 image="aiuditor:ci-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
 docker buildx build --builder default --output type=image --platform linux/amd64,linux/arm64 \
   --provenance=false --build-arg SOURCE_SHA="$GITHUB_SHA" \
-  --build-arg BUILT_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)" --tag "$image" .
+  --build-arg BUILT_AT="$(date -u -d "@$(git show -s --format=%ct HEAD)" +%Y-%m-%dT%H:%M:%SZ)" --tag "$image" .
 image_id=$(docker image inspect "$image" --format '{{.Id}}')
 [[ "$image_id" =~ ^sha256:[a-f0-9]{64}$ ]]
 

@@ -56,46 +56,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - name: Inspect the immutable version tag
-        id: existing
-        run: |
-          set -euo pipefail
-          ref="ghcr.io/${GITHUB_REPOSITORY,,}/runtime:$VERSION_TAG"
-          if digest=$(docker buildx imagetools inspect "$ref" --format '{{.Manifest.Digest}}' 2>"$RUNNER_TEMP/lookup.err"); then
-            manifests=$(docker buildx imagetools inspect "${ref%:*}@$digest" --raw)
-            platforms=$(jq -cer '
-              select((.manifests | length) == 2) |
-              [.manifests[] | select(.platform.os == "linux")] |
-              map({key: .platform.architecture, value: .digest}) | from_entries |
-              select(keys == ["amd64", "arm64"])
-            ' <<< "$manifests")
-            for child in $(jq -r '.[]' <<< "$platforms"); do
-              docker buildx imagetools inspect "${ref%:*}@$child" --format '{{json .Image}}' |
-                jq -e --arg revision "$GITHUB_SHA" '.config.Labels["org.opencontainers.image.revision"] == $revision' >/dev/null
-            done
-            printf 'digest=%s\n' "$digest" >> "$GITHUB_OUTPUT"
-            printf 'QUALIFIED_PLATFORMS=%s\n' "$platforms" >> "$GITHUB_ENV"
-          else
-            case "$(<"$RUNNER_TEMP/lookup.err")" in
-              "ERROR: $ref: not found"|"$ref: not found"|"no such manifest: $ref"|"manifest unknown") ;;
-              *) cat "$RUNNER_TEMP/lookup.err" >&2; exit 1 ;;
-            esac
-          fi
       - name: Build and check AMD64 and ARM64 runtime images
-        if: steps.existing.outputs.digest == ''
         run: bash scripts/check-runtime-image.sh
       - name: Publish the immutable GHCR image
         id: publish
         env:
           GH_TOKEN: ${{ github.token }}
-          EXISTING_DIGEST: ${{ steps.existing.outputs.digest }}
-        run: |
-          set -euo pipefail
-          if [[ -n "$EXISTING_DIGEST" ]]; then
-            printf 'digest=%s\n' "$EXISTING_DIGEST" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          bash scripts/publish-version-image.sh
+        run: bash scripts/publish-version-image.sh
       - name: Verify anonymous access to both platform manifests
         env:
           PUBLISHED_DIGEST: ${{ steps.publish.outputs.digest }}
