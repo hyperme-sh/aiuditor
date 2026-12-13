@@ -18,8 +18,12 @@ jobs:
       - env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
+          set -euo pipefail
           if [[ -n "$BASE_SHA" ]]; then
-            python3 scripts/check-version-policy.py --base "$BASE_SHA"
+            [[ "$BASE_SHA" =~ ^[a-f0-9]{40}$ ]]
+            base_package="$RUNNER_TEMP/aiuditor-base-package.toml"
+            git show --end-of-options "$BASE_SHA:pyproject.toml" > "$base_package"
+            python3 scripts/check-version-policy.py --base-package "$base_package"
           else
             python3 scripts/check-version-policy.py
           fi

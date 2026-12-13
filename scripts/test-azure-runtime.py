@@ -62,7 +62,7 @@ class AzureRuntimeContract(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'multiple tags'):
             select_version('0.1.5', tags, ['v0.1.2', 'v0.1.9'])
 
-    def test_one_main_push_workflow_mirrors_before_dispatch(self):
+    def test_one_main_push_workflow_mirrors_without_a_prior_run(self):
         triggers = WORKFLOW.split('permissions:', 1)[0]
         self.assertIn('branches: [main]', triggers)
         self.assertNotIn('workflow_dispatch', triggers)
@@ -72,7 +72,8 @@ class AzureRuntimeContract(unittest.TestCase):
         self.assertIn('uses: ./.github/workflows/publish-azure-runtime-image.yml', WORKFLOW)
         self.assertIn("github.ref == 'refs/heads/main'", MIRROR)
         self.assertIn('environment: acr-runtime-release', MIRROR)
-        self.assertLess(MIRROR.index('bash scripts/mirror-test-runtime.sh'), MIRROR.index('event_type=service-tag-published'))
+        self.assertIn('bash scripts/mirror-test-runtime.sh', MIRROR)
+        self.assertIn('needs: [tag, ghcr]', WORKFLOW.split('  witness:', 1)[1])
         self.assertNotIn('gh release', WORKFLOW + MIRROR)
 
     def test_mirror_preserves_existing_versions_and_never_rolls_latest_back(self):

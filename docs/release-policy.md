@@ -20,12 +20,10 @@ retry can finish its version without moving that alias backward.
 
 The Azure publisher reuses the repository-scoped Writer on the existing
 main-only `acr-runtime-release` environment and verifies the mirrored bytes.
-After publication it notifies Infra via its TEST tag dispatcher, authenticated
-by the environment's `TEST_TAG_DISPATCH_APP_ID` variable and
-`TEST_TAG_DISPATCH_APP_PRIVATE_KEY` secret. Infra resolves the channel to a
-semver runtime tag. The publisher also runs the published image as a SQL
-witness against a disposable additive PostgreSQL schema. That CI check does not
-gate publication or the TEST rollout.
+The scheduled Infra TEST rollout picks up the published ACR semver version.
+The publisher also runs the published image as a SQL witness against a
+disposable additive PostgreSQL schema. That CI check does not gate publication
+or the TEST rollout.
 
 There are no package archives, release records or test prereleases. Temporary
 wheel and source-archive builds remain part of package validation.

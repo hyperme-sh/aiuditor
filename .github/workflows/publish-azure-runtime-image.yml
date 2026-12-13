@@ -1,4 +1,4 @@
-name: Mirror the TEST runtime to Azure and notify Infra
+name: Mirror the TEST runtime to Azure
 
 on:
   workflow_call:
@@ -45,24 +45,6 @@ jobs:
         env:
           ACR_NAME: ${{ vars.ACR_NAME }}
         run: bash scripts/mirror-test-runtime.sh
-      - name: Create the Infra dispatch installation token
-        id: dispatch
-        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510
-        with:
-          app-id: ${{ vars.TEST_TAG_DISPATCH_APP_ID }}
-          private-key: ${{ secrets.TEST_TAG_DISPATCH_APP_PRIVATE_KEY }}
-          owner: FyberLabs
-          repositories: infra
-          permission-contents: write
-      - name: Notify Infra of the published version
-        env:
-          GH_TOKEN: ${{ steps.dispatch.outputs.token }}
-        run: |
-          set -euo pipefail
-          gh api --method POST repos/FyberLabs/infra/dispatches \
-            -f event_type=service-tag-published \
-            -f "client_payload[repo]=$GITHUB_REPOSITORY" \
-            -f "client_payload[tag]=$VERSION_TAG" --silent
       - name: Remove job-local credentials and files
         if: always() && env.PUBLISH_TMP != ''
         run: rm -rf -- "$PUBLISH_TMP"
