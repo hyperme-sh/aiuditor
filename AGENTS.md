@@ -54,10 +54,9 @@ This repository is public. Every job uses GitHub-hosted `ubuntu-24.04` runners.
 Never route public pull requests to private runners or let
 untrusted pull-request code receive publication or deployment credentials.
 
-Pull requests run read-only checks without registry credentials. Only authorized
-`vX.Y.Z` tag builds publish the GHCR runtime image for that version. Expose the
-registry token only to the publication step, after validation; that step must not
-execute application code. Never use pull_request_target to run contributor code
+Pull requests run read-only checks without registry credentials. Only the main TEST publisher allocates automatic patch tags and publishes their
+runtime images. The publication step holds the registry token. Witness checks run
+separately without registry write credentials. Never use pull_request_target to run contributor code
 with write access. Do not upload package archives, publish bundle releases, or
 pin running services.
 
@@ -105,5 +104,5 @@ hold; comment, or file a linked issue, instead.
 
 ## Azure runtime publication
 
-Publish the approved runtime version tag with the repository-scoped Writer.
-Verify the digest that the version tag resolves to after publication.
+Mirror the automatic TEST version using the repository-scoped Writer on the
+existing main-only environment. Verify the registry manifests after copying.

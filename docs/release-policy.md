@@ -10,20 +10,25 @@ PR unit and contract checks and clean review determine issue completion. Full
 integration remains in scheduled CI; failures become new issues rather than
 holding implemented issues open. Development checks require no prior release.
 
-PR and main checks use read-only permissions. All jobs use GitHub-hosted
-runners. Merged main builds validate source/package contracts and the Linux AMD64
-and ARM64 runtime images without publishing. Authorized `vX.Y.Z` git tags publish
-both tested manifests in one index under `ghcr.io/hyperme-sh/aiuditor/runtime:vX.Y.Z`.
-Only the semver-tag publication job has registry write permission. The publication
-step verifies the local index, tag authority and declared package version before
-updating the version tag. Source revision and image identity are diagnostic
-checks, not pins imposed on deployed services or their peers.
+PR and main package checks use read-only permissions and GitHub-hosted runners.
+The merged main TEST publisher works independently of package and nightly CI.
+It allocates the next patch from the Git tags on the major/minor line declared
+in `pyproject.toml`, reuses that version on retry, and publishes the AMD64 and
+ARM64 index to GHCR and Azure Container Registry. The published version tag is
+immutable. Each registry's `latest` alias selects the TEST channel. A stale
+retry can finish its version without moving that alias backward.
 
-Running TEST services reference the selected semver runtime tag with
-patch-compatible contracts. Do not require matching peer builds, manual digest
-updates, or moving channels. No package archives, Actions artifacts, bundle
-releases or test prereleases are published. Temporary wheel/source-archive builds
-remain part of package validation and are discarded.
+The Azure publisher reuses the repository-scoped Writer on the existing
+main-only `acr-runtime-release` environment and verifies the mirrored bytes.
+After publication it notifies Infra via its TEST tag dispatcher, authenticated
+by the environment's `TEST_TAG_DISPATCH_APP_ID` variable and
+`TEST_TAG_DISPATCH_APP_PRIVATE_KEY` secret. Infra resolves the channel to a
+semver runtime tag. The publisher also runs the published image as a SQL
+witness against a disposable additive PostgreSQL schema. That CI check does not
+gate publication or the TEST rollout.
+
+There are no package archives, release records or test prereleases. Temporary
+wheel and source-archive builds remain part of package validation.
 
 ## Production and authority
 

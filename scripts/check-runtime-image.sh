@@ -24,9 +24,13 @@ docker buildx build --builder default --output type=image --platform linux/amd64
 image_id=$(docker image inspect "$image" --format '{{.Id}}')
 [[ "$image_id" =~ ^sha256:[a-f0-9]{64}$ ]]
 
+if [[ ${1:-} == --build-only ]]; then
+  printf 'BUILT_REF=%s\nBUILT_ID=%s\n' "$image" "$image_id" >> "$GITHUB_ENV"
+  exit 0
+fi
+
 container=
 trap 'if [[ -n "$container" ]]; then docker rm -f "$container" >/dev/null || true; fi' EXIT
-platforms='{}'
 for arch in amd64 arm64; do
   machine=x86_64
   if [[ "$arch" == arm64 ]]; then machine=aarch64; fi
@@ -42,12 +46,5 @@ for arch in amd64 arm64; do
   [[ "$(docker container inspect "$container" --format '{{.State.ExitCode}}')" = 0 ]]
   docker rm "$container" >/dev/null
   container=
-  platforms=$(jq -c --arg arch "$arch" --arg digest "$manifest" '.[$arch] = $digest' <<< "$platforms")
   printf 'Qualified linux/%s %s from %s\n' "$arch" "$manifest" "$revision"
 done
-
-{
-  printf 'QUALIFIED_REF=%s\n' "$image"
-  printf 'QUALIFIED_ID=%s\n' "$image_id"
-  printf 'QUALIFIED_PLATFORMS=%s\n' "$platforms"
-} >> "$GITHUB_ENV"
