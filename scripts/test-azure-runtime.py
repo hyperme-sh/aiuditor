@@ -1,78 +1,104 @@
-# Exercise registry version creation without any registry or Azure access.
-
+"""Exercise the TEST tag allocator and mirror without real credentials."""
+import os
 from pathlib import Path
+import runpy
 import subprocess
 import tempfile
-import textwrap
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
+select_version = runpy.run_path(str(ROOT / 'scripts/allocate-test-version.py'))['select_version']
 WORKFLOW = (ROOT / '.github/workflows/publish-azure-runtime.yml').read_text()
-PUBLISH = (ROOT / '.github/workflows/publish-azure-runtime-image.yml').read_text()
+MIRROR = (ROOT / '.github/workflows/publish-azure-runtime-image.yml').read_text()
+FIXTURE_DIGEST = 'sha256:' + 'a' * 64
 
-
-class AzureRuntimeContract(unittest.TestCase):
-    def test_publication_uses_the_qualified_image_for_the_requested_tag(self):
-        trigger, jobs = WORKFLOW.split('\njobs:\n')
-        qualify, publish = jobs.split('\n  publish:\n')
-        self.assertIn('workflow_run:', trigger)
-        self.assertIn('workflows: [Standalone package]', trigger)
-        self.assertIn('  workflow_dispatch:', trigger)
-        self.assertNotIn('pull_request', trigger)
-        self.assertNotIn('test_run', trigger)
-        self.assertIn('startsWith(github.event.workflow_run.head_branch,', qualify)
-        self.assertIn('.head_sha == $sha', qualify)
-        self.assertIn('.path == ".github/workflows/package.yml"', qualify)
-        self.assertIn('.conclusion == "success"', qualify)
-        self.assertIn('Qualified OCI', qualify)
-        self.assertNotIn('packages: write', qualify)
-        self.assertIn('uses: ./.github/workflows/publish-azure-runtime-image.yml', publish)
-        self.assertIn('digest: ${{ needs.qualify.outputs.digest }}', publish)
-        self.assertIn("github.event_name == 'workflow_run'", PUBLISH)
-        self.assertIn("github.event_name == 'workflow_dispatch'", PUBLISH)
-        self.assertIn('github.workflow_ref == format(', PUBLISH)
-        self.assertIn('environment: acr-runtime-release', PUBLISH)
-        self.assertNotIn('attestation', WORKFLOW + PUBLISH)
-        self.assertNotIn('gh release', WORKFLOW + PUBLISH)
-
-    def test_version_copy_distinguishes_missing_drift_and_provider_failure(self):
-        definitions = PUBLISH.split('          manifest_digest() {\n', 1)[1]
-        definitions = definitions.split('          [[ "$(manifest_digest "$source")"', 1)[0]
-        script = textwrap.dedent('          manifest_digest() {\n' + definitions)
-        # Some owners publish their own GHCR version before the Azure mirror.
-        # The test only exercises the target creation function.
-        script = script.partition('ensure_version "$source"')[0]
-        mock = r'''
+MOCK_REGISTRY = r'''
+source=ghcr.io/hyperme-sh/aiuditor/runtime
+target=fixture.azurecr.io/aiuditor
+az() {
+  if [[ "$*" == 'acr show --name fixture' ]]; then
+    printf '%s\n' '{"loginServer":"fixture.azurecr.io","roleAssignmentMode":"AbacRepositoryPermissions","adminUserEnabled":false}'
+  elif [[ "$*" == 'acr login '* ]]; then
+    printf 'token\n'
+  else
+    return 8
+  fi
+}
 docker() {
   case "$1 $2 $3" in
+    'login fixture.azurecr.io --username') read -r ignored;;
     'buildx imagetools inspect')
-      [[ "$6" == '{{printf "%s" .Manifest.Digest}}' ]] || return 8
-      case "$STATUS" in
-        exact) printf '%s\n' "$DIGEST";;
-        drift) printf 'sha256:%064d\n' 2;;
-        missing) printf 'ERROR: %s: not found\n' "$4" >&2; return 1;;
-        unauthorized) printf 'ERROR: authentication required\n' >&2; return 1;;
-      esac ;;
-    'buildx imagetools create') printf '%s\n' "$*" > "$CALLS";;
+      if [[ "$4" == "$source:$VERSION_TAG" ]]; then
+        printf '%s\n' "$DIGEST"
+      elif [[ "$4" == "$source:latest" && "$STALE" == yes ]]; then
+        printf 'sha256:%064d\n' 2
+      elif [[ "$4" == "$source:latest" ]] || grep -Fxq "$4" "$CALLS"; then
+        printf '%s\n' "$DIGEST"
+      else
+        case "$STATUS" in
+          exact) printf '%s\n' "$DIGEST";;
+          drift) printf 'sha256:%064d\n' 2;;
+          missing) printf 'ERROR: %s: not found\n' "$4" >&2; return 1;;
+          unauthorized) printf 'ERROR: authentication required\n' >&2; return 1;;
+        esac
+      fi ;;
+    'buildx imagetools create')
+      [[ "$5" == --tag && "$7" == "$source@$DIGEST" ]] || return 9
+      printf '%s\n' "$6" >> "$CALLS" ;;
     *) return 9;;
   esac
 }
+export -f docker az
+export source target
 '''
-        with tempfile.TemporaryDirectory() as temp:
-            for status, success, copy in (
-                    ('exact', True, False), ('drift', False, False),
-                    ('missing', True, True), ('unauthorized', False, False)):
-                with self.subTest(status=status):
-                    calls = Path(temp) / status
-                    result = subprocess.run(
-                        ['bash', '-euo', 'pipefail', '-c',
-                         mock + script + '\nensure_version "fixture.azurecr.io/test:v1.2.3"'],
-                        env={'STATUS': status, 'DIGEST': 'sha256:' + 'a' * 64,
-                             'DOCKER_CONFIG': temp, 'CALLS': str(calls)},
-                        capture_output=True, text=True, check=False,
-                    )
-                    self.assertEqual(result.returncode == 0, success, result.stderr)
-                    self.assertEqual(calls.exists(), copy)
+
+
+class AzureRuntimeContract(unittest.TestCase):
+    def test_tag_assignment_and_retry(self):
+        tags = ['v0.1.2', 'v0.1.10', 'v0.1.9', 'v0.2.50', 'v0.1.99-rc.1', 'v0.1.010']
+        self.assertEqual(select_version('0.1.5', tags, []), ('v0.1.11', False))
+        self.assertEqual(select_version('0.1.5', tags, ['v0.1.9']), ('v0.1.9', True))
+        self.assertEqual(select_version('0.3.0', tags, []), ('v0.3.1', False))
+        with self.assertRaisesRegex(ValueError, 'multiple tags'):
+            select_version('0.1.5', tags, ['v0.1.2', 'v0.1.9'])
+
+    def test_one_main_push_workflow_mirrors_without_a_prior_run(self):
+        triggers = WORKFLOW.split('permissions:', 1)[0]
+        self.assertIn('branches: [main]', triggers)
+        self.assertNotIn('workflow_dispatch', triggers)
+        self.assertNotIn('workflow_run', triggers)
+        self.assertNotIn('pull_request', triggers)
+        self.assertIn('queue: max', WORKFLOW)
+        self.assertIn('uses: ./.github/workflows/publish-azure-runtime-image.yml', WORKFLOW)
+        self.assertIn("github.ref == 'refs/heads/main'", MIRROR)
+        self.assertIn('environment: acr-runtime-release', MIRROR)
+        self.assertIn('bash scripts/mirror-test-runtime.sh', MIRROR)
+        self.assertIn('needs: [tag, ghcr]', WORKFLOW.split('  witness:', 1)[1])
+        self.assertNotIn('gh release', WORKFLOW + MIRROR)
+
+    def test_mirror_preserves_existing_versions_and_never_rolls_latest_back(self):
+        tag = 'fixture.azurecr.io/aiuditor:v0.1.3'
+        latest = 'fixture.azurecr.io/aiuditor:latest'
+        for status, stale, success, copied in (
+                ('exact', 'no', True, [latest]),
+                ('missing', 'no', True, [tag, latest]),
+                ('missing', 'yes', True, [tag]),
+                ('drift', 'no', False, []),
+                ('unauthorized', 'no', False, [])):
+            with self.subTest(status=status, stale=stale), tempfile.TemporaryDirectory() as directory:
+                calls = Path(directory) / 'calls'
+                calls.touch()
+                result = subprocess.run(
+                    ['bash', '-euo', 'pipefail', '-c',
+                     MOCK_REGISTRY + '\nbash "$MIRROR_SCRIPT"'],
+                    env=dict(os.environ, STATUS=status, STALE=stale, DIGEST=FIXTURE_DIGEST,
+                             VERSION_TAG='v0.1.3', ACR_NAME='fixture', PUBLISH_TMP=directory,
+                             CALLS=str(calls), GITHUB_STEP_SUMMARY=str(Path(directory) / 'summary'),
+                             MIRROR_SCRIPT=str(ROOT / 'scripts/mirror-test-runtime.sh')),
+                    capture_output=True, text=True, check=False,
+                )
+                self.assertEqual(result.returncode == 0, success, result.stderr)
+                self.assertEqual(calls.read_text().splitlines(), copied)
 
 
 if __name__ == '__main__':

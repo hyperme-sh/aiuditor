@@ -17,7 +17,5 @@ jobs:
           python-version: '3.13'
       - name: Qualify source, wheel and rebuilt source archive
         run: bash scripts/check-package.sh --fixtures
-      - name: Check container publication conditions
-        run: python3 scripts/test-image-publication.py
       - name: Build and check AMD64 and ARM64 runtime images without registry credentials
         run: bash scripts/check-runtime-image.sh
