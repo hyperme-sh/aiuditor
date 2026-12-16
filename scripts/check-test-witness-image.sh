@@ -24,7 +24,8 @@ docker pull "$image"
 [[ "$(docker image inspect "$image" --format '{{index .Config.Labels "org.opencontainers.image.revision"}}')" == "$GITHUB_SHA" ]]
 docker network create --internal "$network" >/dev/null
 docker run -d --name "$database" --network "$network" \
-  -e "POSTGRES_PASSWORD=$admin_password" -e POSTGRES_DB=aiuditor postgres:16-alpine >/dev/null
+  -e "POSTGRES_PASSWORD=$admin_password" -e POSTGRES_DB=aiuditor \
+  postgres:17.12-alpine@sha256:af0fdbc877fc571fd90e131fc083cd84b6ab35e2123a34192592c016cffb8428 >/dev/null
 for ((attempt = 0; attempt < 30; attempt++)); do
   if docker exec "$database" pg_isready -h 127.0.0.1 -U postgres -d aiuditor >/dev/null; then
     break
