@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 FROM python:3.15-alpine AS ckzg-wheel
 RUN apk add --no-cache gcc make musl-dev
-COPY --from=ghcr.io/astral-sh/uv:0.11.26 /uv /usr/local/bin/uv
+COPY --from=ghcr.io/astral-sh/uv:0.13.17 /uv /usr/local/bin/uv
 WORKDIR /ckzg
 ENV UV_PYTHON_DOWNLOADS=never UV_NO_CACHE=1
 COPY uv.lock ./
@@ -21,7 +21,7 @@ RUN --network=none set -eu; \
     case "${1##*/}" in "${source_name%.tar.gz}"-*.whl) ;; *) exit 1 ;; esac
 
 FROM python:3.15-alpine AS builder
-COPY --from=ghcr.io/astral-sh/uv:0.11.26 /uv /usr/local/bin/uv
+COPY --from=ghcr.io/astral-sh/uv:0.13.17 /uv /usr/local/bin/uv
 WORKDIR /app
 ENV UV_HTTP_TIMEOUT=120
 RUN apk add --no-cache git ca-certificates
