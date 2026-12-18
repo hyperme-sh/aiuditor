@@ -37,6 +37,9 @@ def registry():
     return platforms, index, {platforms[arch]: raw for arch, raw in children.items()}
 
 
+VERSION_TAG = 'v0.1.0'
+
+
 def test_uses_anonymous_token_and_reads_both_qualified_manifests(monkeypatch, registry):
     monkeypatch.setenv('GH_TOKEN', 'fixture-publisher')
     platforms, index, children = registry
@@ -51,14 +54,14 @@ def test_uses_anonymous_token_and_reads_both_qualified_manifests(monkeypatch, re
             return io.BytesIO(b'{"token":"anonymous-only"}')
         assert request.headers['Authorization'] == 'Bearer anonymous-only'
         reference = request.full_url.rsplit('/', 1)[-1]
-        if reference == 'test':
+        if reference == VERSION_TAG:
             assert request.headers['Accept'] == ', '.join(module.INDEX_TYPES)
             return io.BytesIO(raw_index)
         assert request.headers['Accept'] == ', '.join(module.IMAGE_TYPES)
         return io.BytesIO(children[reference])
 
     with patch.object(module.urllib.request, 'urlopen', side_effect=open_url):
-        module.check('Example/Service', digest(raw_index), platforms)
+        module.check('Example/Service', digest(raw_index), platforms, tag=VERSION_TAG)
     assert len(requests) == 4
 
 
@@ -79,16 +82,16 @@ def test_refuses_unqualified_index(change, registry):
     responses = [io.BytesIO(b'{"token":"anonymous-only"}'), io.BytesIO(raw_index)]
     with patch.object(module.urllib.request, 'urlopen', side_effect=responses):
         with pytest.raises(ValueError, match='exactly the qualified'):
-            module.check('example/service', digest(raw_index), platforms)
+            module.check('example/service', digest(raw_index), platforms, tag=VERSION_TAG)
 
 
-@pytest.mark.parametrize('denied', ['token', 'test', 'arm64'])
+@pytest.mark.parametrize('denied', ['token', VERSION_TAG, 'arm64'])
 def test_refuses_private_registry_response(denied, registry):
     platforms, index, children = registry
     raw_index = json.dumps(index).encode()
     responses = {
         'token': b'{"token":"anonymous-only"}',
-        'test': raw_index,
+        VERSION_TAG: raw_index,
         **children,
     }
     refused = platforms[denied] if denied in platforms else denied
@@ -101,7 +104,7 @@ def test_refuses_private_registry_response(denied, registry):
 
     with patch.object(module.urllib.request, 'urlopen', side_effect=open_url):
         with pytest.raises(urllib.error.HTTPError):
-            module.check('example/service', digest(raw_index), platforms)
+            module.check('example/service', digest(raw_index), platforms, tag=VERSION_TAG)
 
 
 def test_refuses_changed_platform_manifest_bytes(registry):
@@ -111,4 +114,4 @@ def test_refuses_changed_platform_manifest_bytes(registry):
         b'{"token":"anonymous-only"}', raw_index, children[platforms['amd64']], b'{}')]
     with patch.object(module.urllib.request, 'urlopen', side_effect=responses):
         with pytest.raises(ValueError, match='Unexpected digest'):
-            module.check('example/service', digest(raw_index), platforms)
+            module.check('example/service', digest(raw_index), platforms, tag=VERSION_TAG)

@@ -1,4 +1,4 @@
-"""Upgrade only AIuditor's already-adopted schema from its packaged owner bundle."""
+"""Bootstrap or upgrade only AIuditor's schema from its packaged owner bundle."""
 import json
 import logging
 import os
@@ -7,6 +7,8 @@ from alembic import command
 from alembic.config import Config
 from alembic.script import ScriptDirectory
 from sqlalchemy import create_engine, inspect, text
+from sqlalchemy.schema import CreateTable
+from controlplane_db.models import Tenant
 from controlplane_events.store import normalize_sync_url
 from aiuditor_service.migration_state import revision_missing, require_owner_ahead
 from controlplane_tenancy.marketplace import MARKETPLACE_TENANT_ID, ensure_marketplace_tenant
@@ -39,22 +41,32 @@ def owner_head():
     return ScriptDirectory.from_config(owner_config()).get_current_head()
 
 
+def lock_owner_migrations(connection):
+    connection.execute(text("SELECT pg_advisory_xact_lock(hashtextextended('aiuditor-owner-migrations', 0))"))
+
+
 def upgrade_schema(url):
     entry = json.loads((ROOT / 'owner.json').read_text())
     engine = _engine(url)
     try:
         with engine.begin() as connection:
-            connection.execute(text("SELECT pg_advisory_xact_lock(hashtext('controlplane-owner-migrations'))"))
+            lock_owner_migrations(connection)
             tables = set(inspect(connection).get_table_names(schema='public'))
-            if entry['version_table'] not in tables:
-                raise ValueError(f'{OWNER}: provision the owner schema before service startup')
-            revisions = connection.execute(text('SELECT version_num FROM public.alembic_version_aiuditor')).scalars().all()
-            if len(revisions) != 1:
-                raise ValueError(f'{OWNER}: exactly one adopted owner revision is required')
+            revision = None
+            if not tables:
+                connection.execute(text('SET LOCAL search_path TO public'))
+                connection.execute(CreateTable(Tenant.__table__, include_foreign_key_constraints=[]))
+            else:
+                if entry['version_table'] not in tables:
+                    raise ValueError(f'{OWNER}: cannot bootstrap a nonempty unversioned schema')
+                revisions = connection.execute(text('SELECT version_num FROM public.alembic_version_aiuditor')).scalars().all()
+                if len(revisions) != 1:
+                    raise ValueError(f'{OWNER}: exactly one adopted owner revision is required')
+                revision = revisions[0]
             script = ScriptDirectory.from_config(owner_config())
-            if revision_missing(script, revisions[0]):
-                require_owner_ahead(revisions[0], script.get_current_head(), entry['tables'], tables)
-                logging.getLogger(__name__).warning('Skipping unknown newer AIuditor revision %s', revisions[0])
+            if revision is not None and revision_missing(script, revision):
+                require_owner_ahead(revision, script.get_current_head(), entry['tables'], tables)
+                logging.getLogger(__name__).warning('Skipping unknown newer AIuditor revision %s', revision)
             else:
                 command.upgrade(owner_config(connection), 'head')
             missing = sorted(set(entry['tables']) - set(inspect(connection).get_table_names(schema='public')))
@@ -76,8 +88,15 @@ def check_witness_schema(url):
             if entry['version_table'] not in tables:
                 raise ValueError('witness: provision the owner schema before startup')
             revisions = connection.execute(text('SELECT version_num FROM public.alembic_version_aiuditor')).scalars().all()
-            if revisions != [owner_head()]:
-                raise ValueError('witness: provision the candidate owner revision before startup')
+            if len(revisions) != 1:
+                raise ValueError('witness: provision exactly one owner revision before startup')
+            script = ScriptDirectory.from_config(owner_config())
+            head = script.get_current_head()
+            revision = revisions[0]
+            if revision != head:
+                if not revision_missing(script, revision):
+                    raise ValueError('witness: provision the candidate owner revision before startup')
+                require_owner_ahead(revision, head, entry['tables'], tables)
             missing = sorted(set(entry['tables']) - tables)
             if missing:
                 raise ValueError(f'witness: schema is missing required owner tables: {missing}')
@@ -99,8 +118,15 @@ def check_runtime_schema(url):
             if required - tables:
                 raise ValueError('runtime: provision all required owner tables before startup')
             revisions = connection.execute(text('SELECT version_num FROM public.alembic_version_aiuditor')).scalars().all()
-            if revisions != [owner_head()]:
-                raise ValueError('runtime: provision the exact image owner revision before startup')
+            if len(revisions) != 1:
+                raise ValueError('runtime: exactly one owner revision is required')
+            script = ScriptDirectory.from_config(owner_config())
+            head = script.get_current_head()
+            revision = revisions[0]
+            if revision != head:
+                if not revision_missing(script, revision):
+                    raise ValueError('runtime: upgrade the owner schema to the image revision before startup')
+                require_owner_ahead(revision, head, entry['tables'], tables)
             # Follow effective and acquirable authority: an actor may SET one
             # role, inherit another owner, or use ADMIN to enable a repair role.
             roles = connection.execute(text(

@@ -111,3 +111,102 @@ async def test_scoped_approver_does_not_query_foreign_user_roles(monkeypatch):
     with pytest.raises(HTTPException) as refused:
         await routes.approver(None, tenant, "verified-person")
     assert refused.value.status_code == 403
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("change", "expected"),
+    [
+        ({}, None),
+        ({"tenant_active": False}, 403),
+        ({"member_active": False}, 403),
+        ({"approval_allowed": False}, 403),
+        ({"approval_allowed": "true"}, 503),
+        ({"tenant_id": str(uuid.uuid4())}, 503),
+        ({"subject": "another-subject"}, 503),
+        ({"version": 2}, 503),
+        ({"status": 404}, 503),
+        ({"status": 503}, 503),
+        ({"status": 403}, 403),
+        ({"status": 307}, 503),
+    ],
+)
+async def test_plane_approval_checks_live_tenant_and_subject(monkeypatch, change, expected):
+    from aiuditor_service import approval_authority
+    from aiuditor_service.private_models import routes
+
+    tenant = uuid.uuid4()
+    subject = "verified-person"
+    calls = []
+    monkeypatch.setenv("USER_SCOPED_AUTHORITY_REQUIRED", "1")
+    monkeypatch.setenv("AIUDITOR_TENANCY_PLANE_URL", "https://plane.test")
+    request = Request({"type": "http", "headers": [(b"authorization", b"Bearer verified-session")]})
+
+    async def unexpected_authority(*args):
+        pytest.fail("Plane mode fell back to another authority")
+
+    monkeypatch.setattr(approval_authority, "require_current_approval", unexpected_authority)
+    monkeypatch.setattr(routes, "get_active_tenant_role_member", unexpected_authority)
+
+    def reply(outbound):
+        calls.append(outbound)
+        assert outbound.method == "GET"
+        assert str(outbound.url) == "https://plane.test/api/v1/hypermesh/aiuditor/tenant-authority"
+        assert outbound.headers["Authorization"] == "Bearer verified-session"
+        assert outbound.headers["X-Tenant-ID"] == str(tenant)
+        assert outbound.headers["Cache-Control"] == "no-cache, no-store"
+        if "status" in change:
+            return httpx.Response(change["status"], headers={"Location": "https://other.test"})
+        result = {
+            "version": 1,
+            "tenant_id": str(tenant),
+            "subject": subject,
+            "tenant_active": True,
+            "member_active": True,
+            "approval_allowed": True,
+        }
+        return httpx.Response(200, json={**result, **change})
+
+    original = httpx.AsyncClient
+
+    def client(**kwargs):
+        assert kwargs["follow_redirects"] is False and kwargs["trust_env"] is False
+        return original(transport=httpx.MockTransport(reply), **kwargs)
+
+    monkeypatch.setattr(httpx, "AsyncClient", client)
+    for _ in range(2):
+        if expected is None:
+            await routes.approver(None, tenant, subject, request)
+        else:
+            with pytest.raises(HTTPException) as refused:
+                await routes.approver(None, tenant, subject, request)
+            assert refused.value.status_code == expected
+
+    assert len(calls) == 2
+
+
+@pytest.mark.asyncio
+async def test_plane_approval_does_not_replace_legacy_role_policy(monkeypatch):
+    from aiuditor_service.private_models import routes
+
+    monkeypatch.delenv("USER_SCOPED_AUTHORITY_REQUIRED", raising=False)
+    monkeypatch.setenv("AIUDITOR_TENANCY_PLANE_URL", "https://plane.test")
+
+    with pytest.raises(HTTPException) as refused:
+        await routes.approver(None, uuid.uuid4(), "verified-person", object())
+    assert refused.value.status_code == 503
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("origin", ["", "http://plane.test", "https://user@plane.test", "https://plane.test/api"])
+async def test_plane_authority_refuses_invalid_origins_before_sending_bearer(monkeypatch, origin):
+    from aiuditor_service.approval_authority import require_plane_approval
+
+    def never_connect(**kwargs):
+        pytest.fail("invalid Plane origin must never receive a credential")
+
+    monkeypatch.setattr(httpx, "AsyncClient", never_connect)
+    request = Request({"type": "http", "headers": [(b"authorization", b"Bearer verified-session")]})
+    with pytest.raises(HTTPException) as refused:
+        await require_plane_approval(request, uuid.uuid4(), "verified-person", origin)
+    assert refused.value.status_code == 503

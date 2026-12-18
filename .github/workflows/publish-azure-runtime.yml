@@ -1,68 +1,91 @@
-name: Publish the qualified runtime version to Azure
+name: Publish the TEST runtime
 
 on:
-  workflow_dispatch:
-    inputs:
-      version:
-        description: Existing authorized vX.Y.Z source tag
-        required: true
-        type: string
-      test_run:
-        description: Successful runtime qualification run for this version
-        required: true
-        type: string
+  push:
+    branches: [main]
 
 permissions: {}
 concurrency:
-  group: acr-runtime-version-mirror
+  group: aiuditor-test-runtime-publisher
   cancel-in-progress: false
+  queue: max
 
 jobs:
-  qualify:
-    if: github.ref == 'refs/heads/main'
+  tag:
+    if: github.repository == 'hyperme-sh/aiuditor'
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
     permissions:
-      actions: read
-      contents: read
-    env:
-      GH_TOKEN: ${{ github.token }}
-      VERSION_TAG: ${{ inputs.version }}
-      TEST_RUN: ${{ inputs.test_run }}
+      contents: write
     outputs:
-      digest: ${{ steps.qualified.outputs.digest }}
+      version: ${{ steps.tag.outputs.version }}
     steps:
-      - name: Resolve the tagged revision and its qualified image
-        id: qualified
-        shell: bash
-        run: |
-          set -euo pipefail
-          [[ "$VERSION_TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
-          [[ "$TEST_RUN" =~ ^[1-9][0-9]{0,19}$ ]]
-          [[ "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$VERSION_TAG" --jq .ref)" == "refs/tags/$VERSION_TAG" ]]
-          revision=$(gh api "repos/$GITHUB_REPOSITORY/commits/$VERSION_TAG" --jq .sha)
-          [[ "$revision" =~ ^[a-f0-9]{40}$ ]]
-          run=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$TEST_RUN")
-          attempt=$(jq -er --arg sha "$revision" '
-            select(.head_sha == $sha and .head_branch == "main" and .event == "push"
-                   and .path == ".github/workflows/package.yml" and .conclusion == "success")
-            | .run_attempt | select(type == "number" and . > 0)
-          ' <<< "$run")
-          digest=$(gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/runs/$TEST_RUN/attempts/$attempt/jobs" |
-            jq -er '[.[].jobs[] | select(.conclusion == "success" and (.name | test("^Qualified OCI sha256:[a-f0-9]{64}$")))
-              | .name | sub("^Qualified OCI "; "")] | select(length == 1) | .[0]')
-          printf 'digest=%s\n' "$digest" >> "$GITHUB_OUTPUT"
-          printf 'Qualified %s at %s by [build attempt %s](%s/%s/actions/runs/%s/attempts/%s), digest %s.\n' \
-            "$VERSION_TAG" "$revision" "$attempt" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$TEST_RUN" "$attempt" "$digest" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Allocate the TEST patch tag
+        id: tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/allocate-test-version.py
 
-  publish:
-    if: github.ref == 'refs/heads/main'
-    needs: qualify
+  ghcr:
+    needs: tag
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
     permissions:
       contents: read
       packages: write
+    outputs:
+      digest: ${{ steps.publish.outputs.digest }}
+    env:
+      VERSION_TAG: ${{ needs.tag.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Find any version published by an earlier attempt
+        run: |
+          set -euo pipefail
+          source="ghcr.io/${GITHUB_REPOSITORY,,}/runtime:$VERSION_TAG"
+          if digest=$(docker buildx imagetools inspect "$source" --format '{{.Manifest.Digest}}' 2>"$RUNNER_TEMP/manifest.err"); then
+            [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+            printf 'EXISTING_DIGEST=%s\n' "$digest" >> "$GITHUB_ENV"
+          elif ! grep -Fxq -e "ERROR: $source: not found" -e "ERROR: manifest unknown" -e "manifest unknown" "$RUNNER_TEMP/manifest.err"; then
+            cat "$RUNNER_TEMP/manifest.err" >&2
+            exit 1
+          fi
+      - name: Build the AMD64 and ARM64 runtime
+        if: env.EXISTING_DIGEST == ''
+        run: bash scripts/check-runtime-image.sh --build-only
+      - name: Push and verify the runtime tags
+        id: publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/publish-test-runtime.sh
+
+  acr:
+    needs: [tag, ghcr]
+    permissions:
+      contents: read
       id-token: write
     uses: ./.github/workflows/publish-azure-runtime-image.yml
     with:
-      version: ${{ inputs.version }}
-      digest: ${{ needs.qualify.outputs.digest }}
+      version: ${{ needs.tag.outputs.version }}
+      digest: ${{ needs.ghcr.outputs.digest }}
+
+  witness:
+    name: Published image starts a SQL witness
+    needs: [tag, ghcr]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    env:
+      VERSION_TAG: ${{ needs.tag.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: bash scripts/check-test-witness-image.sh

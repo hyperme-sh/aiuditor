@@ -1,7 +1,7 @@
 # AIuditor
 
 Policy, approvals, connections, contracts and model-admission service.
-Package `aiuditor-service` 0.1.1; factory `aiuditor_service.app.create_app`;
+Package `aiuditor-service` 0.1.5; factory `aiuditor_service.app.create_app`;
 entry point `python -m aiuditor_service.main`. Runtime routes are described in
 `edge-routes.json`; model-admission guidance is in `docs/private-model-admission.md`.
 
@@ -76,20 +76,19 @@ Container, deployed RLS/witness behavior, hydration and consumer cutover remain
 functional acceptance checks. The GHCR TEST image is built separately from deployment.
 
 Set `AIUDITOR_SCHEMA_STARTUP=verify` when a separate owner migration operation
-has already installed the exact image revision. This mode performs only a
-read-only startup check. It requires the existing public-schema owner bundle,
-its complete tables and an already active configured marketplace tenant; it
-neither adopts an empty database nor creates tenant metadata. Keep the immutable
-baseline unchanged and provision only this owner's chain and configured tenant
-reference metadata in its reserved namespace. User identity, organizations and
-authorization remain with the User HTTP authority.
+has installed the image revision or a newer AIuditor revision. This read-only
+check requires all tables used by the image in the public schema and an active
+configured marketplace tenant. Keep the immutable baseline unchanged and
+provision only this owner's chain and configured tenant reference metadata in
+its reserved namespace. User identity, organizations and authorization remain
+with the User HTTP authority.
 
 Use a separate runtime login with business-table permissions and read access to
 the version table and tenant references. Verify mode refuses superuser, database,
 schema and table ownership, schema creation, metadata writes (including column
 grants), reachable `SET ROLE`/inherited repair authority and ADMIN membership options and executable public security
 definer functions. Unknown startup modes fail closed. Existing `upgrade` mode
-remains the default for previously adopted deployments; witness startup retains
+remains the default for owner deployments; witness startup retains
 its separate read-only behavior.
 
 The additive `aiuditor_0061_owned_outbox` revision installs this owner's
@@ -140,9 +139,12 @@ to restore classified-human approval requirements. Do not enable it in productio
 
 ## Release channels
 
-Merged main publishes the moving GHCR `runtime:test` container. No Actions
-artifacts, package releases or test tags are published. Production promotion
-requires explicit authorization for its target. Historical releases stay intact.
+Runtime images publish to GHCR only when an authorized `vX.Y.Z` git tag is pushed.
+The image tag equals the git tag and matches the `pyproject.toml` version for that
+revision. Merged main and pull requests build and test without registry write access.
+No Actions artifacts, moving channels, `test-<sha>` tags, or package releases are
+published. Production promotion requires explicit authorization for its target.
+Historical releases stay intact.
 
 ## Standalone runtime image
 
@@ -158,31 +160,52 @@ The runtime runs as UID/GID 65532, contains installed distributions rather than
 source checkouts, and receives no dependency credential. The startup command
 applies the installed owner schema and marketplace tenancy provisioning before
 starting the service. Supply runtime database and service configuration separately.
-The build imports the application with networking disabled. PRs run package and
-owner-contract checks without registry write access. Main builds check the runtime
-container on Linux AMD64 and ARM64 and publish both checked images under
-`ghcr.io/hyperme-sh/aiuditor/runtime:test`.
-Deployments follow this moving channel without version or digest pins. No stable
-promotion is implied. Existing-database adoption still requires schema compatibility.
+The build imports the application with networking disabled. PRs and merged main run
+package and owner-contract checks without registry write access. Main builds check the
+runtime container on Linux AMD64 and ARM64 without publishing. An authorized `vX.Y.Z`
+tag publishes both checked images under
+`ghcr.io/hyperme-sh/aiuditor/runtime:vX.Y.Z`.
+Deployments and TEST both select the runtime by that semver image tag, without digest
+pins or moving channels. Existing-database adoption still requires schema compatibility.
 
+
+### Internal prompt evaluation
+
+AIuditor's internal prompt evaluation needs service-identity inference. Plane
+owns placement and Gateway mediates host access through its normal access checks.
+The evaluation must stay outside renter leases, contracts and accounting. The
+existing auditor-ticket compatibility path still forwards caller credentials.
+The service-only Plane contract and its adoption are tracked in
+[Plane #19](https://github.com/hyperme-sh/plane/issues/19) and
+[AIuditor #148](https://github.com/hyperme-sh/aiuditor/issues/148).
 
 ### Owner-scoped schema startup
 
-The image entrypoint runs `aiuditor_service.schema_startup` before serving
-requests. It upgrades only the installed `aiuditor` chain under the shared
-migration lock, then provisions marketplace tenancy through the tenancy owner.
-An absent or ambiguous owner revision stops startup; first-time platform/schema
-provisioning remains an explicit deployment operation. It never stamps a mixed
-history, bootstraps an empty database, or validates/upgrades another service's
-schema. The installed AIuditor package supplies its own migration resources and retains
-the locked database helper's guarded handling of an unknown newer owner revision. That guard permits
-startup only; existing-data compatibility still requires clone qualification.
+The managed-identity migration job requires the dedicated `aiuditor` database
+and `aiuditor_migration` login. The job and the startup upgrade path use the same
+AIuditor-specific transaction advisory lock within a database.
 
-PostgreSQL regressions reproduce a native payment revision with retired development
-tables absent. The former all-owner entrypoint refuses that schema; the scoped
-entrypoint upgrades this owner's earlier adopted revision, preserves every
-foreign head and leaves the retired table absent. Empty-database refusal is also
-exercised. This does not qualify financial-owner migration or live callers.
+The image entrypoint runs `aiuditor_service.schema_startup` before serving
+requests. It upgrades only the installed `aiuditor` chain under that
+migration lock, then provisions marketplace tenancy through the tenancy owner.
+On an empty public schema, `upgrade` creates the tenant reference table,
+applies the packaged chain from base to head, and seeds the marketplace tenant
+in the same transaction. A nonempty schema without an AIuditor version table,
+or a version table without exactly one revision, stops startup. The entrypoint
+leaves other owners' migration histories untouched.
+
+Production applies migrations before shifting traffic. Keep migrations additive
+while the previous image can run. Defer dropping old columns or tables for at
+least one release and until no running or rollback image needs them. A failed
+migration leaves traffic on the previous revision. Redeploy the previous serving
+image without rerunning its migration job when the upgraded schema remains
+compatible and satisfies that image's startup checks. Verify mode accepts the
+image's revision or a newer AIuditor revision with the required tables. Older
+images that require an exact revision still refuse a newer schema.
+
+PostgreSQL regressions cover fresh bootstrap, repeat startup, adopted-schema
+upgrades alongside foreign tables, and read-only verification after an
+additive migration.
 
 ## Witness owner qualification
 
@@ -249,13 +272,13 @@ existing authenticated tenant-session `operator:program` authority.
 
 ### Container distribution
 
-Merged main builds publish an image index at
-`ghcr.io/hyperme-sh/aiuditor/runtime:test` for `linux/amd64` and `linux/arm64`.
-The moving TEST tag tracks the latest validated main build. Consumers use the
-same tag on both architectures. Each image reports its source revision for
-diagnostics.
-PR checks are read-only. All jobs use GitHub-hosted runners. Only the merged-main container workflow
-can push to GHCR. It verifies the built image and skips superseded source heads.
+Authorized `vX.Y.Z` tags publish an image index at
+`ghcr.io/hyperme-sh/aiuditor/runtime:vX.Y.Z` for `linux/amd64` and `linux/arm64`.
+Consumers use the same semver tag on both architectures. Each image reports its
+source revision for diagnostics.
+PR and main checks are read-only. All jobs use GitHub-hosted runners. Only the
+semver-tag publication job can push to GHCR. It verifies the built image and tag
+authority before updating the version tag.
 No Actions artifacts, package bundles or test prereleases are published. Package
 checks use temporary wheel/source-archive files that are removed after validation.
 
@@ -292,9 +315,9 @@ original hostname succeeds through the pinned socket, and a trusted certificate
 for another hostname is refused before sending HTTP headers. This is transport
 qualification, not live provider acceptance or deployment.
 
-Runtime publication checks the built image and moving channel. Build completion
-does not imply deployment or production acceptance. Operator procedures are
-maintained separately from this contributor documentation.
+Runtime publication checks the built image and authorized semver version tag.
+Build completion does not imply deployment or production acceptance. Operator
+procedures are maintained separately from this contributor documentation.
 
 Signed class-envelope reports commit their immutable receipt, envelope and an
 owner-local event obligation in one transaction. Event identity and occurrence
@@ -387,12 +410,14 @@ Enrolled-host tool policy and machine-signed review are documented in
 
 ## Verify an Azure runtime release
 
-The main-only **Publish the qualified runtime version to Azure** workflow
-publishes the qualified image under the authorized `vX.Y.Z` in the release
-registry. Supply the successful main `package.yml` run that qualified the version.
-The qualification job summary links the successful main build and records its source commit, build attempt and OCI digest. The publish job reports the two version tags it verified.
+After a successful `package.yml` run for an authorized `vX.Y.Z` tag, the
+**Publish the qualified runtime version to Azure** workflow mirrors that qualified
+image under the same `vX.Y.Z` in the release registry. A manual run accepts only
+the version tag; it reuses the successful tag publication run for that revision.
+The qualification job summary links the tag build and records its source commit,
+build attempt and OCI digest. The publish job reports the two version tags it verified.
 
-For independent verification, resolve the source commit with `gh api "repos/hyperme-sh/aiuditor/commits/$VERSION_TAG" --jq .sha`. Open the linked build attempt and confirm that it ran `package.yml` on a push to main at that commit. Its successful `Qualified OCI sha256:…` job gives the expected image digest. Inspect both published version tags and compare each result to that digest.
+For independent verification, resolve the source commit with `gh api "repos/hyperme-sh/aiuditor/commits/$VERSION_TAG" --jq .sha`. Open the linked `package.yml` build for the tag push at that commit. Its successful `Qualified OCI sha256:…` job gives the expected image digest. Inspect both published version tags and compare each result to that digest.
 
 ```sh
 docker buildx imagetools inspect "ghcr.io/hyperme-sh/aiuditor/runtime:$VERSION_TAG" --format '{{printf "%s" .Manifest.Digest}}'

@@ -10,18 +10,23 @@ PR unit and contract checks and clean review determine issue completion. Full
 integration remains in scheduled CI; failures become new issues rather than
 holding implemented issues open. Development checks require no prior release.
 
-PR checks use read-only permissions. All jobs use GitHub-hosted runners. Merged main builds validate
-source/package contracts and the Linux AMD64 and ARM64 runtime images, then
-publish both tested manifests in one index under the moving
-`ghcr.io/hyperme-sh/aiuditor/runtime:test` channel. Only that main workflow has
-registry write permission. The publication step verifies the local index and
-current main revision before updating TEST. Source revision and image identity
-are diagnostic checks, not pins imposed on deployed services or their peers.
+PR and main package checks use read-only permissions and GitHub-hosted runners.
+The merged main TEST publisher works independently of package and nightly CI.
+It allocates the next patch from the Git tags on the major/minor line declared
+in `pyproject.toml`, reuses that version on retry, and publishes the AMD64 and
+ARM64 index to GHCR and Azure Container Registry. The published version tag is
+immutable. Each registry's `latest` alias selects the TEST channel. A stale
+retry can finish its version without moving that alias backward.
 
-Running TEST services follow the moving channel with patch-compatible contracts.
-Do not require matching peer builds or manual digest updates. No package archives,
-Actions artifacts, bundle releases or test prereleases are published. Temporary
-wheel/source-archive builds remain part of package validation and are discarded.
+The Azure publisher reuses the repository-scoped Writer on the existing
+main-only `acr-runtime-release` environment and verifies the mirrored bytes.
+The scheduled Infra TEST rollout picks up the published ACR semver version.
+The publisher also runs the published image as a SQL witness against a
+disposable additive PostgreSQL schema. That CI check does not gate publication
+or the TEST rollout.
+
+There are no package archives, release records or test prereleases. Temporary
+wheel and source-archive builds remain part of package validation.
 
 ## Production and authority
 
@@ -49,7 +54,7 @@ Changing repository visibility or replacing existing history remains a distinct
 operation against an explicitly selected repository; the cleanup workflow does
 neither. Private operational documentation remains in the operator repository.
 
-The existing GHCR runtime package is public. Subsequent pushes of `runtime:test`
+The existing GHCR runtime package is public. Subsequent semver-tag publications
 remain in that public package; creating a differently named package requires its
 own visibility configuration. CI checks access to the published index and both
-verified platform manifests using an anonymous token after each publication.
+verified platform manifests using an anonymous token after each tag publication.
