@@ -31,7 +31,7 @@ wheel and source-archive builds remain part of package validation.
 ## Production and authority
 
 A successful build or TEST publication is not deployment or production acceptance.
-Production promotion, stable tags/releases and package-version changes require
+Production promotion and manual stable tags/releases require
 explicit maintainer authorization for the specific target and action. There is
 no automatic stable publication workflow. Historical tags and release records
 remain intact; do not overwrite them or treat a TEST image as a stable baseline.

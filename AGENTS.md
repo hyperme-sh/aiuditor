@@ -30,7 +30,10 @@ failures become new issues, linking the original issue when applicable.
 
 ## Releases and permissions
 
-Do not advance package versions, move release lines, create or change tags,
+Versions continue to advance below 0.24. Coordinate the move to 0.24 once
+v0 is stable in production, then aim to align service major and minor versions.
+
+Do not manually create or change tags,
 publish releases, or promote production without explicit maintainer authorization
 for the specific action and target. Existing automatic test publication remains
 within its configured authorization; PR authorization does not authorize manual
