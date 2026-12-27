@@ -30,7 +30,7 @@ failures become new issues, linking the original issue when applicable.
 
 ## Releases and permissions
 
-Versions continue to advance below 0.24. Coordinate the move to 0.24 once
+Coordinate the move to 0.24 once
 v0 is stable in production, then aim to align service major and minor versions.
 
 Do not manually create or change tags,
