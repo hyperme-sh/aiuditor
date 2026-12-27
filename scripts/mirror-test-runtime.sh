@@ -15,6 +15,7 @@ az acr login --name "$registry" --expose-token --query accessToken -o tsv |
 
 copy_tag() {
   docker buildx imagetools create --prefer-index=false --tag "$1" "$source:$VERSION_TAG"
+  docker buildx imagetools inspect "$1" --raw >/dev/null
 }
 
 ref="$target:$VERSION_TAG"
