@@ -43,12 +43,14 @@ docker() {
         esac
       fi ;;
     'buildx imagetools create')
-      [[ "$5" == --tag && "$7" == "$source@$DIGEST" ]] || return 9
+      [[ "$5" == --tag && "$7" == "$source:$VERSION_TAG" ]] || return 9
       printf '%s\n' "$6" >> "$CALLS" ;;
     *) return 9;;
   esac
 }
-export -f docker az
+gh() { if [[ "$STALE" == yes ]]; then echo newer; else echo current; fi; }
+export GITHUB_REPOSITORY=org/fixture GITHUB_SHA=current
+export -f docker az gh
 export source target
 '''
 
@@ -83,7 +85,7 @@ class AzureRuntimeContract(unittest.TestCase):
                 ('exact', 'no', True, [latest]),
                 ('missing', 'no', True, [tag, latest]),
                 ('missing', 'yes', True, [tag]),
-                ('drift', 'no', False, []),
+                ('drift', 'no', True, [latest]),
                 ('unauthorized', 'no', False, [])):
             with self.subTest(status=status, stale=stale), tempfile.TemporaryDirectory() as directory:
                 calls = Path(directory) / 'calls'

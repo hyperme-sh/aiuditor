@@ -58,3 +58,7 @@ The existing GHCR runtime package is public. Subsequent semver-tag publications
 remain in that public package; creating a differently named package requires its
 own visibility configuration. CI checks access to the published index and both
 verified platform manifests using an anonymous token after each tag publication.
+
+The publisher and mirror use the Git version tag directly. A retry keeps a
+published version and updates latest only for the current main revision.
+Missing or differing image digests do not prevent publication.
