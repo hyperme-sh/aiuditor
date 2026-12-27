@@ -6,9 +6,6 @@ on:
       version:
         required: true
         type: string
-      digest:
-        required: true
-        type: string
 
 permissions: {}
 
@@ -26,7 +23,7 @@ jobs:
       id-token: write
     env:
       VERSION_TAG: ${{ inputs.version }}
-      DIGEST: ${{ inputs.digest }}
+      GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -41,7 +38,7 @@ jobs:
           client-id: ${{ vars.AZURE_CLIENT_ID }}
           tenant-id: ${{ vars.AZURE_TENANT_ID }}
           subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
-      - name: Copy and verify both registry manifests
+      - name: Mirror the version tag
         env:
           ACR_NAME: ${{ vars.ACR_NAME }}
         run: bash scripts/mirror-test-runtime.sh
