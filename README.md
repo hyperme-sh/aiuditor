@@ -441,15 +441,13 @@ migration role on port 5432 to provision the schema and runtime grants. Use
 `AIUDITOR_OPERATION=serve` with the runtime role on port 6432 and
 `AIUDITOR_SCHEMA_STARTUP=verify` for serving.
 
-### Local Host machine identity
+### Spanopticon release Compose
 
-Set `AIUDITOR_MACHINE_ONLY=1` and `AIUDITOR_ROLE=operator` for the single
-local Plane release Compose deployment. This process serves only health and
-Host machine configuration, bind, token, renewal, introspection and revocation.
-It starts without migrations or database credentials. Configure
-`MARKETPLACE_TENANT_ID`, `AIUDITOR_MACHINE_PLANE_URL=http://plane:8000`,
-a distinct `AIUDITOR_MACHINE_PLANE_TOKEN` for Plane state operations and
-`AIUDITOR_INTERNAL_TOKEN` for incoming Plane attestations. Keep both services
-on the private network. Expose renewal through Edge. A conflicting revision
-requires a fresh proof. Use this profile with new registrations only. It does
-not import existing SQL identities or serve contracts, clients or connections.
+Set `AIUDITOR_DATABASE_AUTH=compose` to check the deployment settings before
+native migrations and full API startup. Supply the isolated `aiuditor`
+PostgreSQL database URL using the psycopg driver, `MARKETPLACE_TENANT_ID`,
+`AIUDITOR_ROLE` (operator or global), and `AIUDITOR_INTERNAL_TOKEN` or the
+control plane token registry. Startup reports invalid setting names together
+without logging their values. The image manages its own public schema and
+local tenant reference metadata. Machine credential state stays behind the
+AIuditor API. Plane receives no AIuditor database credentials.
