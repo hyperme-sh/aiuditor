@@ -440,3 +440,14 @@ host, role, port and TLS settings. Use `AIUDITOR_OPERATION=migrate` with the
 migration role on port 5432 to provision the schema and runtime grants. Use
 `AIUDITOR_OPERATION=serve` with the runtime role on port 6432 and
 `AIUDITOR_SCHEMA_STARTUP=verify` for serving.
+
+### Spanopticon release Compose
+
+Set `AIUDITOR_DATABASE_AUTH=compose` to check the deployment settings before
+native migrations and full API startup. Supply the isolated `aiuditor`
+PostgreSQL database URL using the psycopg driver, `MARKETPLACE_TENANT_ID`,
+`AIUDITOR_ROLE` (operator or global), and `AIUDITOR_INTERNAL_TOKEN` or the
+control plane token registry. Startup reports invalid setting names together
+without logging their values. The image manages its own public schema and
+local tenant reference metadata. Machine credential state stays behind the
+AIuditor API. Plane receives no AIuditor database credentials.
