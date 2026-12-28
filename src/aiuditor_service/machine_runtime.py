@@ -42,7 +42,8 @@ def create_app():
                 raise HTTPException(403, "Plane differs")
 
     async def state(method, device, *, revoke=False, **kwargs):
-        path = f"{base}/{device}" + ("/revoke" if revoke else "")
+        path = base + "/revoke" if revoke else base
+        kwargs.setdefault("params", {})["device"] = str(device)
         headers = {"X-Tenant-ID": str(tenant), "Authorization": "Bearer " + token}
         try:
             async with httpx.AsyncClient(trust_env=False, timeout=4) as client:

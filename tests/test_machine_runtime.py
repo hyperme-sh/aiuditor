@@ -28,6 +28,8 @@ def test_machine_only_operator(monkeypatch):
         assert headers["Authorization"] == "Bearer " + outbound
         assert headers["X-Tenant-ID"] == str(tenant)
         assert str(tenant) in url
+        assert url.endswith(("/machines", "/machines/revoke"))
+        assert kwargs["params"]["device"] == str(body.device_id)
         if method == "PUT":
             change = kwargs["json"]
             assert db["revision"] == change["revision"]
