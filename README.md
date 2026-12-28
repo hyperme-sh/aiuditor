@@ -440,3 +440,16 @@ host, role, port and TLS settings. Use `AIUDITOR_OPERATION=migrate` with the
 migration role on port 5432 to provision the schema and runtime grants. Use
 `AIUDITOR_OPERATION=serve` with the runtime role on port 6432 and
 `AIUDITOR_SCHEMA_STARTUP=verify` for serving.
+
+### Local Host machine identity
+
+Set `AIUDITOR_MACHINE_ONLY=1` and `AIUDITOR_ROLE=operator` for the single
+local Plane release Compose deployment. This process serves only health and
+Host machine configuration, bind, token, renewal, introspection and revocation.
+It starts without migrations or database credentials. Configure
+`MARKETPLACE_TENANT_ID`, `AIUDITOR_MACHINE_PLANE_URL=http://plane:8000`,
+a distinct `AIUDITOR_MACHINE_PLANE_TOKEN` for Plane state operations and
+`AIUDITOR_INTERNAL_TOKEN` for incoming Plane attestations. Keep both services
+on the private network. Expose renewal through Edge. A conflicting revision
+requires a fresh proof. Use this profile with new registrations only. It does
+not import existing SQL identities or serve contracts, clients or connections.
