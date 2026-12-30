@@ -14,6 +14,7 @@ class Rule(BaseModel):
     prompt_class: str = Field(pattern=r'^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$')
     purpose: Literal['renter', 'ir', 'service'] | None = None
     action: Literal['hold', 'deny', 'flag']
+    binding_action: Literal['hold', 'deny'] | None = None
     review_sha256: str | None = Field(default=None, pattern=r'^[a-f0-9]{64}$')
 
 
@@ -31,6 +32,12 @@ class RulePack(BaseModel):
             raise ValueError('Private packs require a tenant; public packs cannot contain one')
         if len({r.id for r in self.rules}) != len(self.rules):
             raise ValueError('Rule IDs must be unique')
+        for rule in self.rules:
+            if rule.action == 'flag':
+                if self.audience == 'public' and rule.binding_action is None:
+                    raise ValueError('Public flag rules require binding_action')
+            elif rule.binding_action is not None:
+                raise ValueError('binding_action applies only to flag rules')
         return self
 
 
@@ -65,24 +72,27 @@ def enterprise_context_enabled() -> bool:
     return os.environ.get('AIUDITOR_ENTERPRISE_CONTEXT', '').strip().lower() in {'1', 'true', 'yes', 'on'}
 
 
-def constraints(tenant_id, *, purpose, prompt_class):
+def effective_rule_action(rule: Rule, *, audience: Literal['public', 'private']) -> str:
+    if rule.action != 'flag':
+        return rule.action
+    if audience != 'public':
+        return 'flag'
     from aiuditor_service.content_review.mode import exposes_flags
 
+    if not enterprise_context_enabled() and exposes_flags():
+        return 'flag'
+    if rule.binding_action is None:
+        raise ValueError('Public flag rules require binding_action')
+    return rule.binding_action
+
+
+def constraints(tenant_id, *, purpose, prompt_class):
     actions = set()
-    enterprise = enterprise_context_enabled()
     for pack in load_packs(tenant_id):
         for rule in pack.rules:
             if rule.prompt_class != prompt_class or rule.purpose not in {None, purpose}:
                 continue
-            if pack.audience == 'public' and not enterprise and rule.action == 'flag':
-                if exposes_flags():
-                    actions.add('flag')
-                else:
-                    actions.add('hold')
-            elif rule.action in {'deny', 'hold'}:
-                actions.add(rule.action)
-            elif pack.audience != 'public':
-                actions.add(rule.action)
+            actions.add(effective_rule_action(rule, audience=pack.audience))
     return actions
 
 

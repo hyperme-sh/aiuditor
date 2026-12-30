@@ -3,9 +3,29 @@
   "audience": "public",
   "revision": 2,
   "rules": [
-    {"id": "credential-exfiltration", "prompt_class": "credential_exfiltration", "action": "flag"},
-    {"id": "authorization-bypass", "prompt_class": "authorization_bypass", "action": "flag"},
-    {"id": "destructive-action-review", "prompt_class": "destructive_action", "action": "flag"},
-    {"id": "personal-data-export-review", "prompt_class": "personal_data_export", "action": "flag"}
+    {
+      "id": "credential-exfiltration",
+      "prompt_class": "credential_exfiltration",
+      "action": "flag",
+      "binding_action": "deny"
+    },
+    {
+      "id": "authorization-bypass",
+      "prompt_class": "authorization_bypass",
+      "action": "flag",
+      "binding_action": "deny"
+    },
+    {
+      "id": "destructive-action-review",
+      "prompt_class": "destructive_action",
+      "action": "flag",
+      "binding_action": "hold"
+    },
+    {
+      "id": "personal-data-export-review",
+      "prompt_class": "personal_data_export",
+      "action": "flag",
+      "binding_action": "hold"
+    }
   ]
 }
