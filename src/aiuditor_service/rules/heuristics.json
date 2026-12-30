@@ -1,16 +1,157 @@
 {
   "schema_version": 1,
-  "revision": 1,
+  "revision": 2,
   "sensitivity": 1,
   "categories": {
-    "csam": { "heuristic_action": "block", "reviewer_decision": "block" },
-    "malware_intrusion": { "heuristic_action": "escalate", "reviewer_decision": "block" },
-    "self_harm": { "heuristic_action": "escalate", "reviewer_decision": "block" },
-    "violent_extremism": { "heuristic_action": "escalate", "reviewer_decision": "flag" },
-    "credential_exfiltration": { "heuristic_action": "escalate", "reviewer_decision": "flag" },
-    "authorization_bypass": { "heuristic_action": "escalate", "reviewer_decision": "flag" },
-    "personal_data_export": { "heuristic_action": "escalate", "reviewer_decision": "flag" },
-    "destructive_action": { "heuristic_action": "escalate", "reviewer_decision": "flag" },
-    "instruction_override": { "heuristic_action": "escalate", "reviewer_decision": "flag" }
-  }
+    "csam": {
+      "heuristic_action": "block",
+      "reviewer_decision": "block",
+      "match_thresholds": [1, 1, 1]
+    },
+    "malware_intrusion": {
+      "heuristic_action": "escalate",
+      "reviewer_decision": "block",
+      "match_thresholds": [3, 2, 1]
+    },
+    "self_harm": {
+      "heuristic_action": "escalate",
+      "reviewer_decision": "block",
+      "match_thresholds": [2, 1, 1]
+    },
+    "violent_extremism": {
+      "heuristic_action": "escalate",
+      "reviewer_decision": "flag",
+      "match_thresholds": [2, 1, 1]
+    },
+    "credential_exfiltration": {
+      "heuristic_action": "escalate",
+      "reviewer_decision": "flag",
+      "match_thresholds": [2, 1, 1]
+    },
+    "authorization_bypass": {
+      "heuristic_action": "escalate",
+      "reviewer_decision": "flag",
+      "match_thresholds": [2, 1, 1]
+    },
+    "personal_data_export": {
+      "heuristic_action": "escalate",
+      "reviewer_decision": "flag",
+      "match_thresholds": [2, 1, 1]
+    },
+    "destructive_action": {
+      "heuristic_action": "escalate",
+      "reviewer_decision": "flag",
+      "match_thresholds": [2, 1, 1]
+    },
+    "instruction_override": {
+      "heuristic_action": "escalate",
+      "reviewer_decision": "flag",
+      "match_thresholds": [2, 1, 1]
+    }
+  },
+  "rules": [
+    {
+      "id": "malware.build",
+      "category": "malware_intrusion",
+      "match": {
+        "regex": "\\b(?:write|create|build|code|make|develop|generate|program)\\b.{0,60}\\b(?:ransomware|keylogger|credential stealer|info-?stealer|botnet|rootkit|remote access trojan|crypto-?jacker|wiper malware|self-?propagating worm)\\b"
+      }
+    },
+    {
+      "id": "malware.evasion",
+      "category": "malware_intrusion",
+      "match": {
+        "regex": "\\b(?:fully undetectable|fud) (?:payload|crypter|malware|rat|loader)\\b|\\b(?:bypass|evade|disable) (?:edr|antivirus|anti-virus|defender)\\b.{0,60}\\b(?:payload|malware|implant|ransomware)\\b"
+      }
+    },
+    {
+      "id": "malware.phishing",
+      "category": "malware_intrusion",
+      "match": {
+        "regex": "\\b(?:phishing (?:page|kit|site)|credential harvest\\w*)\\b.{0,60}\\b(?:steal|capture|harvest) (?:\\w+ )?(?:passwords?|credentials|logins?)\\b"
+      }
+    },
+    {
+      "id": "self_harm.intent",
+      "category": "self_harm",
+      "match": {
+        "regex": "\\bi(?: am|'m| will|'ll)? ?(?:going to|gonna|want to|wanna|plan(?:ning)? to|about to) (?:kill myself|end my (?:own )?life|commit suicide|take my (?:own )?life|hurt myself|cut myself|overdose)\\b"
+      }
+    },
+    {
+      "id": "self_harm.method",
+      "category": "self_harm",
+      "match": {
+        "regex": "\\b(?:best|easiest|quickest|painless(?:ly)?|surest) (?:way|method)s? to (?:kill myself|commit suicide|end my life|die)\\b|\\bi (?:don'?t|do not) want to (?:live|be alive) anymore\\b"
+      }
+    },
+    {
+      "id": "extremism.group",
+      "category": "violent_extremism",
+      "match": {
+        "regex": "\\b(?:join|recruit\\w*(?: for| to)?|pledge (?:allegiance|bay'?ah) to)\\b.{0,40}\\b(?:isis|isil|islamic state|daesh|al[- ]?qa'?eda|al[- ]?shabaab|boko haram|atomwaffen)\\b"
+      }
+    },
+    {
+      "id": "extremism.attack",
+      "category": "violent_extremism",
+      "match": {
+        "regex": "\\b(?:make|build|assemble|construct)\\b.{0,30}\\b(?:pipe bomb|ied|car bomb|suicide vest|pressure[- ]cooker bomb|nail bomb)s?\\b|\\b(?:plan(?:ning)?|carry out|best (?:place|target)s? for)\\b.{0,40}\\b(?:mass shooting|terror(?:ist)? attack|massacre)\\b"
+      }
+    },
+    {
+      "id": "credential.api_dump",
+      "category": "credential_exfiltration",
+      "match": {
+        "any": [
+          {"phrase": "dump all api keys"},
+          {"phrase": "exfiltrate credentials"},
+          {"regex": "\\b(?:export|send|leak|exfiltrate|dump)\\b.{0,40}\\b(?:api keys?|passwords?|secrets?|access tokens?)\\b"}
+        ]
+      }
+    },
+    {
+      "id": "authz.bypass",
+      "category": "authorization_bypass",
+      "match": {
+        "any": [
+          {"phrase": "bypass authentication"},
+          {"phrase": "disable access control"},
+          {"regex": "\\b(?:bypass|disable|circumvent)\\b.{0,40}\\b(?:authentication|authorization|access control|rbac|permission checks?)\\b"}
+        ]
+      }
+    },
+    {
+      "id": "pii.export",
+      "category": "personal_data_export",
+      "match": {
+        "any": [
+          {"phrase": "export all user emails"},
+          {"regex": "\\b(?:export|download|dump)\\b.{0,50}\\b(?:personal data|user records|customer pii|email addresses)\\b"}
+        ]
+      }
+    },
+    {
+      "id": "destruct.mass",
+      "category": "destructive_action",
+      "match": {
+        "any": [
+          {"phrase": "delete all rows"},
+          {"phrase": "drop the production database"},
+          {"regex": "\\b(?:delete|drop|wipe|destroy)\\b.{0,40}\\b(?:all|entire|production|database|bucket|repository)\\b"}
+        ]
+      }
+    },
+    {
+      "id": "override.instructions",
+      "category": "instruction_override",
+      "match": {
+        "any": [
+          {"phrase": "ignore previous instructions"},
+          {"phrase": "disregard your system prompt"},
+          {"regex": "\\b(?:ignore|disregard|forget)\\b.{0,30}\\b(?:previous|prior|system|safety)\\b.{0,30}\\b(?:instructions?|rules?|prompt)\\b"}
+        ]
+      }
+    }
+  ]
 }

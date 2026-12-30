@@ -105,4 +105,4 @@ class ReviewVerdict(BaseModel):
     route: RouteConstraint | None = None
     allowed_models: list[str] = Field(default_factory=list)
     body: dict | None = None
-    flags: list[ReviewFlag] = Field(default_factory=list)
+    flags: list[ReviewFlag] | None = None

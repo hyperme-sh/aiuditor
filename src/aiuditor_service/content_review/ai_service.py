@@ -4,7 +4,7 @@ from __future__ import annotations
 import os
 import uuid
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any, Protocol
 
 import httpx
@@ -65,7 +65,11 @@ class AiServiceReviewClient:
             body['deadline_at'] = deadline_at.astimezone().isoformat()
         headers = {'Authorization': f'Bearer {self.token}', 'X-Tenant-ID': str(tenant_id)}
         url = f'{self.base_url}/internal/v1/reviews'
-        timeout = httpx.Timeout(30.0, connect=5.0)
+        if deadline_at is not None:
+            remaining = max(1.0, (deadline_at.astimezone(UTC) - datetime.now(UTC)).total_seconds())
+        else:
+            remaining = 4.0
+        timeout = httpx.Timeout(remaining, connect=min(2.0, remaining))
         async with httpx.AsyncClient(
             transport=self.transport,
             timeout=timeout,

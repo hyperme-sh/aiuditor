@@ -24,10 +24,12 @@ def feedback(tenant, *, validation=10, reward=1, action='hold'):
     return rows
 
 
-def test_public_pack_contains_no_tenant_or_free_text():
+def test_public_pack_contains_no_tenant_or_free_text(monkeypatch):
     pack=public_pack()
     assert pack.audience=='public' and pack.tenant_id is None
-    assert constraints(uuid.uuid4(),purpose='service',prompt_class='authorization_bypass')=={'flag'}
+    assert constraints(uuid.uuid4(), purpose='service', prompt_class='authorization_bypass') == {'hold'}
+    monkeypatch.setenv('AIUDITOR_CONTENT_REVIEW_MODE', 'enabled')
+    assert constraints(uuid.uuid4(), purpose='service', prompt_class='authorization_bypass') == {'flag'}
 
 
 def test_private_rules_are_scoped_additive_and_configuration_failure_is_closed(tmp_path,monkeypatch):
@@ -39,8 +41,10 @@ def test_private_rules_are_scoped_additive_and_configuration_failure_is_closed(t
     pack=RulePack(audience='private',tenant_id=tenant,revision=1,rules=[
         dict(id='local-business',prompt_class='private_operation',action='hold')])
     (tmp_path/f'{tenant}.json').write_text(pack.model_dump_json())
-    assert constraints(tenant,purpose='service',prompt_class='private_operation')=={'hold'}
-    assert constraints(tenant,purpose='service',prompt_class='authorization_bypass')=={'flag'}
+    assert constraints(tenant, purpose='service', prompt_class='private_operation') == {'hold'}
+    assert constraints(tenant, purpose='service', prompt_class='authorization_bypass') == {'hold'}
+    monkeypatch.setenv('AIUDITOR_CONTENT_REVIEW_MODE', 'enabled')
+    assert constraints(tenant, purpose='service', prompt_class='authorization_bypass') == {'flag'}
     (tmp_path/f'{tenant}.json').write_text(pack.model_copy(update={'tenant_id':uuid.uuid4()}).model_dump_json())
     with pytest.raises(HTTPException): constraints(tenant,purpose='service',prompt_class='anything')
 
@@ -167,7 +171,8 @@ def test_learning_refuses_contamination_and_weak_validation(tmp_path,bad):
     assert not (tmp_path/f'{tenant}.json').exists()
 
 
-def test_runtime_pack_constraints_intersect_tenant_policy(tmp_path,monkeypatch):
+def test_runtime_pack_constraints_intersect_tenant_policy(tmp_path, monkeypatch):
+    monkeypatch.setenv('AIUDITOR_CONTENT_REVIEW_MODE', 'enabled')
     from test_routing_review import policy, envelope
     from aiuditor_service.routing_review import review
     store,tenant,_=policy({'allow_external_reroute':True})

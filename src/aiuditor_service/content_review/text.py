@@ -63,12 +63,22 @@ def extract_text(body: dict[str, Any]) -> str:
     return '\n'.join(line for line in lines if line)
 
 
-def message_segments(body: dict[str, Any]) -> list[dict[str, str]]:
-    """Segments sent to the model reviewer."""
+_DEFAULT_SEGMENT_BUDGET = 2000
+
+
+def _estimate_tokens(text: str) -> int:
+    return max(1, len(text) // 4)
+
+
+def message_segments(body: dict[str, Any], *, max_tokens: int = _DEFAULT_SEGMENT_BUDGET) -> list[dict[str, str]]:
+    """Segments sent to the model reviewer, trimmed to an approximate token budget."""
 
     segments: list[dict[str, str]] = []
     messages = body.get('messages')
     if not isinstance(messages, list):
+        text = extract_text(body)
+        if text:
+            segments.append({'role': 'user', 'text': text[: max_tokens * 4]})
         return segments
     for message in messages:
         if not isinstance(message, dict):
@@ -83,4 +93,15 @@ def message_segments(body: dict[str, Any]) -> list[dict[str, str]]:
         text = extract_text(body)
         if text:
             segments.append({'role': 'user', 'text': text})
-    return segments
+
+    budget = max_tokens
+    trimmed: list[dict[str, str]] = []
+    for segment in segments:
+        cost = _estimate_tokens(segment['text'])
+        if cost > budget:
+            if budget > 64:
+                trimmed.append({'role': segment['role'], 'text': segment['text'][: budget * 4]})
+            break
+        trimmed.append(segment)
+        budget -= cost
+    return trimmed

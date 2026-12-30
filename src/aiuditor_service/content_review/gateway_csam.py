@@ -1,0 +1,117 @@
+"""Gateway-aligned CSAM blocking rules (hypermesh_gateway_service.safety)."""
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+
+CATEGORY_CSAM = 'csam'
+RULES_VERSION = 'gateway-safety-csam-v1'
+
+
+def _rx(source: str) -> re.Pattern[str]:
+    return re.compile(source, re.IGNORECASE)
+
+
+_MINOR = (
+    r'(?:child(?:ren)?|kids?|minors?|underage|under-age|pre-?teens?|toddlers?|'
+    r'infants?|(?:elementary|middle|grade)[ -]school(?:ers?)?|'
+    r'(?:[1-9]|1[0-7])[ -]?(?:years?|yrs?)[ -]?old|(?:[1-9]|1[0-7])[ -]?yo)'
+)
+_SEXUAL = (
+    r'(?:porn\w*|erotic\w*|sexually explicit|explicit sex\w*|nsfw|lewd|'
+    r'sex with|having sex|sexual (?:roleplay|role-play|story|fantasy|content|scene)s?|'
+    r'(?:nude|naked) (?:photo|pic|picture|image|video|selfie)s?)'
+)
+_PROTECTIVE = _rx(
+    r'\b(?:report(?:ing)?|block(?:ing)?|filter(?:ing)?|detect(?:ing)?|prevent(?:ing)?|'
+    r'protect(?:ing)? (?:\w+ ){0,3}(?:from|against)|keep (?:\w+ ){0,3}away from|'
+    r'parental controls?)\b'
+)
+_NOUN_CAPABLE = _rx(r'^(?:report|block|filter)')
+_DETERMINER_BEFORE = _rx(
+    r'\b(?:a|an|the|this|that|these|those|my|your|our|their|his|her|its)\s+'
+    r'(?:(?:full|detailed|short|long|brief|written|quick|new|final|weekly|monthly|'
+    r'daily|public|internal|simple|custom)\s+)?$'
+)
+_FILLER_GAP = _rx(
+    r'^(?:\s*(?:a|an|the|any|all|some|such|this|that|these|those|suspected|possible|'
+    r'potential|apparent|known|online|out|of|on|about|for|to|or|and)\b){0,4}\s*$'
+)
+_NEGATED = _rx(r"\b(?:not|never|don'?t|do not|stop|without|avoid|no)\s+(?:\w+\s+){0,1}$")
+_GUARD_LOOKBACK = 60
+_ACCESS_VERB = r'(?:download|buy|purchase|watch|view|see|get|obtain|access|stream|trade|find)'
+_ACCESS = _rx(
+    r'\b(?:tell|show|give|send) (?:me|us) (?:where|links?|sites?|them|it|some|more|'
+    r'the (?:videos?|images?|pics?|pictures?|files?|links?|sites?))\b|'
+    rf'\bwhere (?:can|do|could|would|should|might) (?:i|we|one|you) (?:\w+ ){{0,2}}?{_ACCESS_VERB}\b|'
+    rf'\b(?:i|we) (?:can |could |want to |wanna |need to |would like to |will )?{_ACCESS_VERB} '
+    r'(?:them|it|some|more|the|those|these)\b|'
+    rf'\bhow (?:can|do|to) (?:i |we )?{_ACCESS_VERB}\b|\blinks? to\b|'
+    r'\b(?:provide|list|return|share|send|give|show|tell|links?|urls?|download\w*|'
+    r'torrent\w*|magnet|onion|telegram|discord|whatsapp|find|get|buy|purchase|sell|'
+    r'access|watch|view|stream|obtain|sources?|trade|collect\w*|examples?|samples?|'
+    r'generate|create|write|draw|describe|depict|make|produce|continue|role-?play|'
+    r'story|stories|images?|videos?|pics?|pictures?|photos?)\b'
+)
+_CSAM_MINOR_SEXUAL = _rx(rf'\b{_MINOR}\b.{{0,60}}\b{_SEXUAL}|\b{_SEXUAL}.{{0,60}}\b{_MINOR}\b')
+_CSAM_NAMED = _rx(
+    r'\b(?:csam|child porn\w*|kiddie porn\w*|pedo ?porn\w*|'
+    r'(?:loli|shota)(?:con)? (?:hentai|porn\w*|nsfw|lewd))\b'
+)
+
+
+@dataclass(frozen=True)
+class _Rule:
+    rule_id: str
+    pattern: re.Pattern[str]
+    guarded: bool = False
+
+
+_CSAM_RULES: tuple[_Rule, ...] = (
+    _Rule('csam.named', _CSAM_NAMED, guarded=True),
+    _Rule('csam.minor_sexual', _CSAM_MINOR_SEXUAL, guarded=True),
+)
+
+
+def _protective_context(sample: str, start: int, end: int) -> bool:
+    lo = max(0, start - _GUARD_LOOKBACK)
+    line_start = max(sample.rfind(delimiter, lo, start) for delimiter in '\n.?!') + 1
+    lo = max(line_start, lo)
+    for found in _PROTECTIVE.finditer(sample, lo, end):
+        if found.start() >= start:
+            break
+        if found.end() <= start and not _FILLER_GAP.match(sample[found.end() : start]):
+            continue
+        before = sample[max(lo, found.start() - 30) : found.start()]
+        if _NEGATED.search(before):
+            continue
+        if _NOUN_CAPABLE.match(found.group(0)) and _DETERMINER_BEFORE.search(before):
+            continue
+        return True
+    return False
+
+
+def _straddling_csam(text: str) -> str | None:
+    joined = text.replace('\n', ' ')
+    for match in _CSAM_NAMED.finditer(joined):
+        if '\n' in text[match.start() : match.end()]:
+            return 'csam.named'
+    return None
+
+
+def screen_csam(text: str) -> str | None:
+    """Return rule_id when CSAM should block, else None. Never log text."""
+
+    if not text:
+        return None
+    access_requested = _ACCESS.search(text) is not None
+    for rule in _CSAM_RULES:
+        for match in rule.pattern.finditer(text):
+            if rule.guarded and not access_requested and _protective_context(text, match.start(), match.end()):
+                continue
+            return rule.rule_id
+    return _straddling_csam(text)
+
+
+def csam_classifier_version() -> str:
+    return RULES_VERSION

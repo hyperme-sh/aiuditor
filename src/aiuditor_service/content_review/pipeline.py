@@ -21,7 +21,20 @@ from aiuditor_service.content_review.explanations import (
     SELF_HARM_DENY_REASON,
     flag_for_category,
 )
-from aiuditor_service.content_review.heuristics import HeuristicPack, bundled_pack, filter_text, version_strings
+from aiuditor_service.content_review.heuristics import (
+    HeuristicPack,
+    bundled_pack,
+    filter_text,
+    filter_text_on_failure,
+    version_strings,
+)
+from aiuditor_service.content_review.mode import (
+    ContentReviewMode,
+    content_review_mode,
+    exposes_flags,
+    review_class_for_mode,
+    review_deadline_seconds,
+)
 from aiuditor_service.content_review.store import ContentReviewStore, body_cache_key
 from aiuditor_service.content_review.text import extract_text, message_segments
 from aiuditor_service.routing_contracts import ReviewEnvelope, ReviewFlag, ReviewVerdict
@@ -40,7 +53,7 @@ def _policy_version(policy_id: uuid.UUID | None) -> str:
     return f'policy:{policy_id}' if policy_id else 'policy:none'
 
 
-def _blocking_categories(pack) -> frozenset[str]:
+def _blocking_categories(pack: HeuristicPack) -> frozenset[str]:
     return frozenset(
         category
         for category, policy in pack.categories.items()
@@ -48,7 +61,7 @@ def _blocking_categories(pack) -> frozenset[str]:
     )
 
 
-def _flag_categories(pack) -> frozenset[str]:
+def _flag_categories(pack: HeuristicPack) -> frozenset[str]:
     return frozenset(
         category
         for category, policy in pack.categories.items()
@@ -74,10 +87,12 @@ def flags_from_categories(categories: set[str]) -> list[ReviewFlag]:
     return flags
 
 
-def merge_flags(*groups: list[ReviewFlag]) -> list[ReviewFlag]:
+def merge_flags(*groups: list[ReviewFlag] | None) -> list[ReviewFlag]:
     seen: set[str] = set()
     merged: list[ReviewFlag] = []
     for group in groups:
+        if not group:
+            continue
         for flag in group:
             if flag.category in seen:
                 continue
@@ -95,6 +110,15 @@ def _review_input(triggered: list[TriggeredSignal], body: dict) -> dict:
 
 def _categories_from_findings(findings: list[ReviewFinding], decision: str) -> set[str]:
     return {finding.category for finding in findings if finding.decision == decision}
+
+
+def _customer_verdict(verdict: ReviewVerdict, *, enabled: bool) -> ReviewVerdict:
+    customer = verdict.model_copy(deep=True)
+    if not enabled:
+        customer.flags = None
+    elif customer.flags is None:
+        customer.flags = []
+    return customer
 
 
 @dataclass
@@ -132,30 +156,47 @@ async def apply_content_review(
     policy_id: uuid.UUID | None,
     rule_flags: list[ReviewFlag],
     user_id: uuid.UUID | None = None,
+    mode: ContentReviewMode | None = None,
 ) -> tuple[ReviewVerdict, RulesOnlyNotice | None]:
-    if verdict.action == 'deny':
-        if rule_flags:
-            verdict.flags = merge_flags(verdict.flags, rule_flags)
-        return verdict, None
+    resolved_mode = mode or content_review_mode()
+    enabled = exposes_flags(resolved_mode)
+    customer = _customer_verdict(verdict, enabled=enabled)
+    review_class = review_class_for_mode(resolved_mode)
+
+    if resolved_mode == ContentReviewMode.OFF:
+        return customer, None
+
+    assessed = verdict.model_copy(deep=True)
+    if assessed.flags is None:
+        assessed.flags = []
+    deadline_secs = review_deadline_seconds()
 
     text = extract_text(envelope.request.body)
     try:
         heuristic: HeuristicOutcome = filter_text(text, state.pack)
     except ValueError:
-        heuristic = HeuristicOutcome(action='escalate', triggered=[], sensitivity=state.pack.sensitivity, pack_revision=state.pack.revision)
+        heuristic = filter_text_on_failure(text, state.pack)
 
     if heuristic.action == 'block':
-        return (
-            ReviewVerdict(action='deny', reason='Automated content policy blocked this request', flags=rule_flags),
-            None,
-        )
+        if enabled:
+            return (
+                ReviewVerdict(
+                    action='deny',
+                    reason='Automated content policy blocked this request',
+                    flags=merge_flags(rule_flags) or None,
+                ),
+                None,
+            )
+        return customer, None
 
     heuristic_flags = flags_from_categories({signal.category for signal in heuristic.triggered})
     combined_rule_flags = merge_flags(rule_flags, heuristic_flags)
 
     if heuristic.action != 'escalate':
-        verdict.flags = merge_flags(verdict.flags, combined_rule_flags)
-        return verdict, None
+        if enabled:
+            assessed.flags = merge_flags(assessed.flags, combined_rule_flags) or None
+            return assessed, None
+        return customer, None
 
     policy_version = _policy_version(policy_id)
     heuristic_version, _match_version = version_strings(state.pack)
@@ -174,9 +215,6 @@ async def apply_content_review(
         model_config_version=model_version,
     )
 
-    stored = state.store.read(tenant_id, body_key)
-    request_id = uuid.uuid5(uuid.NAMESPACE_URL, f'content-review:{tenant_id}:{body_key}')
-
     subject = ReviewSubject(
         tenant_id=tenant_id,
         lease_id=envelope.connection_id,
@@ -187,22 +225,37 @@ async def apply_content_review(
     triggered_categories = {signal.category for signal in heuristic.triggered}
     findings: list[ReviewFinding] = []
     ai_response: AiServiceReviewResponse | None = None
+    upstream_request_id: uuid.UUID | None = None
 
-    if stored is not None:
+    cached, leader_upstream, peer_event = await state.store.begin_upstream(tenant_id, body_key)
+    if cached is not None:
         findings = state.store.findings_for_replay(
             tenant_id=tenant_id,
             body_key=body_key,
             triggered_categories=triggered_categories,
-            stored=stored,
+            stored=cached,
         )
-        if not findings and stored.status == 'decided':
-            findings = list(stored.findings)
-    elif state.caller is not None:
-        deadline = datetime.now(UTC) + timedelta(seconds=20)
+        upstream_request_id = cached.upstream_request_id
+        if not findings and cached.status == 'decided':
+            findings = [f for f in cached.findings if f.category in triggered_categories]
+    elif peer_event is not None:
+        await state.store.wait_for_peer(peer_event, timeout=deadline_secs)
+        cached = state.store.read(tenant_id, body_key)
+        if cached is not None:
+            findings = state.store.findings_for_replay(
+                tenant_id=tenant_id,
+                body_key=body_key,
+                triggered_categories=triggered_categories,
+                stored=cached,
+            )
+            upstream_request_id = cached.upstream_request_id
+    elif state.caller is not None and leader_upstream is not None:
+        upstream_request_id = leader_upstream
+        deadline = datetime.now(UTC) + timedelta(seconds=deadline_secs)
         try:
             ai_response = await state.caller.review(
-                request_id=request_id,
-                review_class='aiuditor.review',
+                request_id=upstream_request_id,
+                review_class=review_class,
                 subject=subject,
                 review_input=_review_input(heuristic.triggered, envelope.request.body),
                 prompt_version=prompt_version,
@@ -212,27 +265,30 @@ async def apply_content_review(
         except Exception:
             logger.info('content_review ai-service failure')
             ai_response = AiServiceReviewResponse(
-                request_id=request_id,
+                request_id=upstream_request_id,
                 status='unavailable',
                 reason='ai-service unreachable',
             )
         if ai_response.status == 'deterministic_only':
+            state.store.finish_upstream(tenant_id, body_key)
             notice = RulesOnlyNotice(
                 reason=ai_response.reason or 'deterministic_only',
-                review_class='aiuditor.review',
-                request_id=request_id,
+                review_class=review_class,
+                request_id=upstream_request_id,
                 subject=subject,
                 policy_version=policy_version,
                 heuristic_version=heuristic_version,
                 model_config_version=model_version,
             )
-            verdict.flags = merge_flags(verdict.flags, combined_rule_flags)
-            return verdict, notice
+            if enabled:
+                assessed.flags = merge_flags(assessed.flags, combined_rule_flags) or None
+                return assessed, notice
+            return customer, notice
         if ai_response.result is not None:
             finding_cats = {finding.category for finding in ai_response.result.findings}
             if not triggered_categories.issubset(finding_cats):
                 ai_response = AiServiceReviewResponse(
-                    request_id=request_id,
+                    request_id=upstream_request_id,
                     status='unavailable',
                     reason='reviewer returned incomplete findings',
                 )
@@ -240,7 +296,7 @@ async def apply_content_review(
                 state.store.store_model_response(
                     tenant_id=tenant_id,
                     body_key=body_key,
-                    request_id=request_id,
+                    upstream_request_id=upstream_request_id,
                     response=ai_response,
                     policy_version=policy_version,
                     heuristic_version=heuristic_version,
@@ -250,49 +306,84 @@ async def apply_content_review(
                 findings = [f for f in ai_response.result.findings if f.category in triggered_categories]
         elif ai_response.status == 'decided':
             cached = state.store.read(tenant_id, body_key)
-            if cached is not None:
-                findings = list(cached.findings)
+            if cached is not None and cached.findings:
+                findings = [f for f in cached.findings if f.category in triggered_categories]
+            else:
+                ai_response = AiServiceReviewResponse(
+                    request_id=upstream_request_id,
+                    status='unavailable',
+                    reason='reviewer replay missing cached findings',
+                )
+        else:
+            state.store.finish_upstream(tenant_id, body_key)
     else:
         notice = RulesOnlyNotice(
             reason='no_qualifying_reviewer',
-            review_class='aiuditor.review',
-            request_id=request_id,
+            review_class=review_class,
+            request_id=uuid.uuid4(),
             subject=subject,
             policy_version=policy_version,
             heuristic_version=heuristic_version,
             model_config_version=model_version,
         )
-        verdict.flags = merge_flags(verdict.flags, combined_rule_flags)
-        return verdict, notice
+        if enabled:
+            assessed.flags = merge_flags(assessed.flags, combined_rule_flags) or None
+            return assessed, notice
+        return customer, notice
 
     cleared = _categories_from_findings(findings, 'clear')
     combined_rule_flags = [flag for flag in combined_rule_flags if flag.category not in cleared]
     heuristic_flags = [flag for flag in heuristic_flags if flag.category not in cleared]
+    if assessed.flags:
+        assessed.flags = [flag for flag in assessed.flags if flag.category not in cleared]
     blocked = _categories_from_findings(findings, 'block') & state._blocking
     flagged = _categories_from_findings(findings, 'flag') & state._flagging
     unclear = triggered_categories - cleared - blocked - flagged
 
+    deny_reason: str | None = None
     if 'self_harm' in blocked:
-        return ReviewVerdict(action='deny', reason=SELF_HARM_DENY_REASON, flags=combined_rule_flags), None
-    if blocked:
-        return ReviewVerdict(action='deny', reason='Content review blocked this request', flags=combined_rule_flags), None
+        deny_reason = SELF_HARM_DENY_REASON
+    elif blocked:
+        deny_reason = 'Content review blocked this request'
 
     if ai_response is not None and ai_response.status in {'unavailable', 'refused'}:
-        if blocked or ('self_harm' in triggered_categories):
-            reason = SELF_HARM_DENY_REASON if 'self_harm' in triggered_categories else RETRYABLE_REVIEW_REASON
-            return ReviewVerdict(action='deny', reason=reason, flags=combined_rule_flags), None
-        flagged |= triggered_categories & (state._blocking | state._flagging)
+        state.store.finish_upstream(tenant_id, body_key)
+        if triggered_categories & state._blocking:
+            deny_reason = (
+                SELF_HARM_DENY_REASON
+                if 'self_harm' in triggered_categories
+                else RETRYABLE_REVIEW_REASON
+            )
+        else:
+            flagged |= triggered_categories & (state._blocking | state._flagging)
 
     flagged |= unclear & state._flagging
     model_flags = flags_from_categories(flagged)
-    verdict.flags = merge_flags(verdict.flags, combined_rule_flags, model_flags)
-    return verdict, None
+
+    if deny_reason is not None:
+        if enabled:
+            return (
+                ReviewVerdict(
+                    action='deny',
+                    reason=deny_reason,
+                    flags=merge_flags(combined_rule_flags) or None,
+                ),
+                None,
+            )
+        return customer, None
+
+    if enabled:
+        assessed.flags = merge_flags(assessed.flags, combined_rule_flags, model_flags) or None
+        return assessed, None
+    return customer, None
 
 
 def build_content_review_state(
     *,
     caller: ReviewModelCaller | None = None,
     store: ContentReviewStore | None = None,
+    persist: object | None = None,
 ) -> ContentReviewState:
+    resolved_store = store or ContentReviewStore(persist=persist)
     resolved = caller if caller is not None else AiServiceReviewClient.from_env()
-    return ContentReviewState(caller=resolved, store=store or ContentReviewStore())
+    return ContentReviewState(caller=resolved, store=resolved_store)

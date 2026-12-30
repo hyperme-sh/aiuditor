@@ -100,7 +100,10 @@ def create_app(
         from aiuditor_service.content_review.pipeline import build_content_review_state
         from aiuditor_service.content_review.store import ContentReviewStore
 
-        app.state.content_review = build_content_review_state(store=ContentReviewStore())
+        app.state.content_review = build_content_review_state(
+            store=ContentReviewStore(persist=persist),
+            persist=persist,
+        )
         logger.info(
             "AIuditor persist backend: %s role=%s writer=%s",
             type(persist).__name__,

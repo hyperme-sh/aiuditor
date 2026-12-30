@@ -21,15 +21,13 @@ def matches(candidate, selectors):
                or (s.provider is not None and candidate.provider == s.provider) for s in selectors)
 
 
-def _content_review_enabled() -> bool:
-    raw = os.environ.get('AIUDITOR_CONTENT_REVIEW', 'on').strip().lower()
-    return raw not in {'0', 'off', 'false', 'no', 'disabled'}
-
-
 def _rule_flags(tenant, *, purpose, prompt_class) -> list[ReviewFlag]:
     from aiuditor_service.content_review.explanations import flag_for_category
+    from aiuditor_service.content_review.mode import exposes_flags
     from aiuditor_service.rules import public_flags
 
+    if not exposes_flags():
+        return []
     flags: list[ReviewFlag] = []
     for rule in public_flags(tenant, purpose=purpose, prompt_class=prompt_class):
         meta = flag_for_category(rule.prompt_class)
@@ -84,8 +82,11 @@ def review_routing(store, tenant, envelope) -> tuple[ReviewVerdict, object | Non
 
 def review(store, tenant, envelope):
     verdict, policy_id, _ = review_routing(store, tenant, envelope)
-    if _content_review_enabled() and verdict.action != 'deny':
-        from aiuditor_service.content_review.heuristics import filter_text
+    from aiuditor_service.content_review.mode import ContentReviewMode, content_review_mode, exposes_flags
+
+    mode = content_review_mode()
+    if mode != ContentReviewMode.OFF and verdict.action != 'deny':
+        from aiuditor_service.content_review.heuristics import filter_text, filter_text_on_failure
         from aiuditor_service.content_review.pipeline import flags_from_categories, merge_flags
         from aiuditor_service.content_review.text import extract_text
 
@@ -93,11 +94,17 @@ def review(store, tenant, envelope):
         try:
             heuristic = filter_text(text)
         except ValueError:
-            heuristic = None
-        if heuristic is not None and heuristic.action == 'block':
-            verdict = ReviewVerdict(action='deny', reason='Automated content policy blocked this request', flags=verdict.flags)
-        elif heuristic is not None and heuristic.triggered:
-            verdict.flags = merge_flags(verdict.flags, flags_from_categories({t.category for t in heuristic.triggered}))
+            heuristic = filter_text_on_failure(text)
+        if exposes_flags() and heuristic.action == 'block':
+            verdict = ReviewVerdict(
+                action='deny',
+                reason='Automated content policy blocked this request',
+                flags=verdict.flags,
+            )
+        elif exposes_flags() and heuristic.triggered:
+            verdict.flags = merge_flags(verdict.flags, flags_from_categories({t.category for t in heuristic.triggered})) or None
+    elif not exposes_flags():
+        verdict.flags = None
     logger.info('conductor_review %s', json.dumps({
         'tenant_id': str(tenant), 'request_id': envelope.request_id, 'event': envelope.event,
         'request_sha256': hashlib.sha256(json.dumps(envelope.request.body, sort_keys=True, separators=(',', ':')).encode()).hexdigest(),
@@ -108,13 +115,16 @@ def review(store, tenant, envelope):
 
 async def review_async(request, store, tenant, envelope) -> ReviewVerdict:
     verdict, policy_id, rule_flags = review_routing(store, tenant, envelope)
+    from aiuditor_service.content_review.mode import ContentReviewMode, content_review_mode, runs_content_pipeline
+
     rules_only = None
-    if _content_review_enabled() and verdict.action != 'deny':
+    mode = content_review_mode()
+    if runs_content_pipeline() and verdict.action != 'deny':
         from aiuditor_service.content_review.pipeline import apply_content_review, build_content_review_state
 
         state = getattr(request.app.state, 'content_review', None)
         if state is None:
-            state = build_content_review_state()
+            state = build_content_review_state(persist=getattr(request.app.state, 'aiuditor_persist', None))
         user_id = None
         header = request.headers.get('X-User-ID')
         if header:
@@ -130,7 +140,10 @@ async def review_async(request, store, tenant, envelope) -> ReviewVerdict:
             policy_id=policy_id,
             rule_flags=rule_flags,
             user_id=user_id,
+            mode=mode,
         )
+    elif mode == ContentReviewMode.OFF:
+        verdict.flags = None
     policy = select_policy(store, tenant, purpose=envelope.purpose,
         prompt_class=envelope.routing.job_class, connection_id=envelope.connection_id)
     logger.info('conductor_review %s', json.dumps({

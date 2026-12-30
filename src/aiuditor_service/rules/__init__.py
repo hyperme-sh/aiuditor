@@ -66,6 +66,8 @@ def enterprise_context_enabled() -> bool:
 
 
 def constraints(tenant_id, *, purpose, prompt_class):
+    from aiuditor_service.content_review.mode import exposes_flags
+
     actions = set()
     enterprise = enterprise_context_enabled()
     for pack in load_packs(tenant_id):
@@ -73,7 +75,10 @@ def constraints(tenant_id, *, purpose, prompt_class):
             if rule.prompt_class != prompt_class or rule.purpose not in {None, purpose}:
                 continue
             if pack.audience == 'public' and not enterprise and rule.action == 'flag':
-                actions.add('flag')
+                if exposes_flags():
+                    actions.add('flag')
+                else:
+                    actions.add('hold')
             elif rule.action in {'deny', 'hold'}:
                 actions.add(rule.action)
             elif pack.audience != 'public':
@@ -82,7 +87,9 @@ def constraints(tenant_id, *, purpose, prompt_class):
 
 
 def public_flags(tenant_id, *, purpose, prompt_class):
-    if enterprise_context_enabled():
+    from aiuditor_service.content_review.mode import exposes_flags
+
+    if enterprise_context_enabled() or not exposes_flags():
         return []
     matched = []
     for rule in public_pack().rules:

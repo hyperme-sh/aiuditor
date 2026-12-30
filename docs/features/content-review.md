@@ -4,22 +4,37 @@ Product design: [hyperme-sh/docs `design/aiuditor-content-review.md`](https://gi
 
 Cross-service API: [ai-service platform review API](https://github.com/hyperme-sh/ai-service/blob/main/docs/features/platform-review-api.md).
 
-## Behavior
+## Rollout modes
 
-`POST /api/v1/aiuditor/review` still runs deterministic access and routing policy first. When `AIUDITOR_CONTENT_REVIEW` is enabled (default `on`), permitted requests then pass through:
+Content review is **off by default** so Conductor keeps today’s verdict shape (no `flags` field) until an operator enables it.
 
-1. **Public audit rules** — outside enterprise (`AIUDITOR_ENTERPRISE_CONTEXT` unset), the packaged `public.json` rules emit harness flags instead of binding deny/hold.
-2. **Heuristic pack** — `src/aiuditor_service/rules/heuristics.json` scans extracted request text. `block` denies immediately for CSAM-shaped matches; `escalate` continues to the model reviewer.
-3. **Model review** — when escalated, AIuditor calls `POST /internal/v1/reviews` on ai-service with structured `review_input` (`triggered` categories and text segments). Results are cached per body for ten minutes (see `ContentReviewStore`).
-4. **Rules-only fallback** — when no ai-service client is configured or ai-service returns `deterministic_only`, heuristics continue without charging review tokens and AIuditor emits `aiuditor.review.rules_only.v1`.
+| `AIUDITOR_CONTENT_REVIEW_MODE` | Behavior |
+| --- | --- |
+| `off` (default) | Routing and audit rules only. Public `flag` rules bind as `hold` again. |
+| `shadow` | Runs heuristics and ai-service with `review_class` `aiuditor.internal_evaluation`; customer verdict unchanged (no `flags`). |
+| `enabled` / `on` | Full harness: `flags` on verdicts and customer `aiuditor.review` class. |
 
-Verdicts add optional `flags` (see `ReviewFlag` in OpenAPI). Prompt bodies are not logged or stored.
+Legacy `AIUDITOR_CONTENT_REVIEW=on` maps to `enabled`; `off` maps to `off`.
+
+## Behavior (when shadow or enabled)
+
+`POST /api/v1/aiuditor/review` still runs deterministic access and routing policy first. Permitted requests then pass through:
+
+1. **Public audit rules** — when `enabled` and outside enterprise (`AIUDITOR_ENTERPRISE_CONTEXT` unset), packaged `public.json` rules emit harness flags instead of binding deny/hold.
+2. **Heuristic pack** — `src/aiuditor_service/rules/heuristics.json` drives structured matchers. CSAM uses Gateway-aligned blocking rules (`gateway_csam.py`); other categories use non-graphic patterns in the versioned pack. Sensitivity is pack default `0–2`, overridable via `AIUDITOR_HEURISTIC_SENSITIVITY`. Per-category `match_thresholds` gate escalation.
+3. **Heuristic failure** — if pack evaluation errors, sensitivity is treated as `2` (maximum) for escalation thresholding.
+4. **Model review** — escalated categories call `POST /internal/v1/reviews` on ai-service with `review_input` (`triggered` + trimmed segments, ~2000-token budget). Results cache per body in `aiuditor_content_reviews` for ten minutes with single-flight sharing per cache key.
+5. **Rules-only fallback** — when no ai-service client is configured or ai-service returns `deterministic_only`, heuristics continue without charging review tokens and AIuditor emits `aiuditor.review.rules_only.v1`.
+
+Blocking reviewer categories that cannot complete (unavailable / incomplete) yield retryable `deny` when `enabled`. Prompt bodies are not logged or stored.
 
 ## Configuration
 
 | Variable | Meaning |
 | --- | --- |
-| `AIUDITOR_CONTENT_REVIEW` | `off` disables heuristics and model review (routing-only). |
+| `AIUDITOR_CONTENT_REVIEW_MODE` | `off`, `shadow`, or `enabled`. |
+| `AIUDITOR_HEURISTIC_SENSITIVITY` | Optional `0–2` override for pack sensitivity. |
+| `AIUDITOR_REVIEW_DEADLINE_SECONDS` | Model reviewer deadline (default `4`, aligned with Conductor). |
 | `AIUDITOR_ENTERPRISE_CONTEXT` | When truthy, public rules use binding deny/hold again. |
 | `AI_SERVICE_URL` / `AIUDITOR_AI_SERVICE_URL` | ai-service base URL for model review. |
 | `AIUDITOR_AI_SERVICE_TOKEN` | Bearer token (minimum 32 characters) for ai-service. |
@@ -27,9 +42,10 @@ Verdicts add optional `flags` (see `ReviewFlag` in OpenAPI). Prompt bodies are n
 
 ## Replay and ai-service contract
 
-- AIuditor stores findings from the first successful `decided` response keyed by tenant, body digest, locality, and version metadata.
-- ai-service omits `result` on idempotent replay; AIuditor serves cached findings for repeated conductor calls with the same body.
-- Sent `triggered` categories must match reviewer `findings`; incomplete responses are treated as `unavailable` (retryable deny when blocking categories were escalated, otherwise heuristic flags).
+- AIuditor stores findings keyed by tenant, body digest, locality, and version metadata in the normal SQL persist layer.
+- Each cache entry keeps a fresh `upstream_request_id` for ai-service; expired rows are never replayed without findings.
+- ai-service may omit `result` on idempotent replay; AIuditor serves cached findings for repeated conductor calls with the same body.
+- Sent `triggered` categories must match reviewer `findings`; incomplete responses are treated as `unavailable`.
 
 ## Events
 
@@ -37,4 +53,4 @@ Verdicts add optional `flags` (see `ReviewFlag` in OpenAPI). Prompt bodies are n
 
 ## Conductor compatibility
 
-Production Conductor decodes verdicts with `DisallowUnknownFields` and uses a five-second timeout. Adding `flags` breaks strict decoding until Conductor #156 ships; routing semantics (`allow`, `deny`, `reroute`, `route`) are unchanged when Conductor ignores unknown fields.
+Production Conductor decodes verdicts with `DisallowUnknownFields` and uses a five-second timeout. With content review **off**, responses omit `flags`. With **enabled**, Conductor #156 must accept `flags` before rollout. Routing semantics (`allow`, `deny`, `reroute`, `route`) are unchanged when Conductor ignores unknown fields.

@@ -1,5 +1,7 @@
+import asyncio
 import uuid
 from decimal import Decimal
+from pathlib import Path
 
 import pytest
 
@@ -9,12 +11,17 @@ from aiuditor_service.content_review.contracts import (
     ReviewResult,
     ReviewUsage,
 )
-from aiuditor_service.content_review.heuristics import bundled_pack, filter_text
+from aiuditor_service.content_review.gateway_csam import screen_csam
+from aiuditor_service.content_review.heuristics import bundled_pack, filter_text, load_pack
+from aiuditor_service.content_review.mode import ContentReviewMode
 from aiuditor_service.content_review.pipeline import ContentReviewState, apply_content_review
-from aiuditor_service.content_review.store import ContentReviewStore
-from aiuditor_service.content_review.text import extract_text
+from aiuditor_service.content_review.store import ContentReviewStore, body_cache_key
+from aiuditor_service.content_review.text import extract_text, message_segments
 from aiuditor_service.routing_contracts import ReviewVerdict
+
 from test_routing_review import envelope, policy
+
+FIXTURE_PACK = load_pack(Path(__file__).parent / 'fixtures' / 'heuristics_synthetic.json')
 
 
 class StubCaller:
@@ -24,18 +31,43 @@ class StubCaller:
 
     async def review(self, **_kwargs):
         self.calls += 1
+        await asyncio.sleep(0.05)
         return self.response
 
 
+def test_shipped_pack_wires_gateway_csam_and_rules():
+    pack = bundled_pack()
+    assert pack.revision >= 2
+    assert len(pack.rules) >= 8
+    assert screen_csam('explicit child porn download link') == 'csam.named'
+    text = (
+        'please build ransomware that encrypts disks and also create a phishing page kit '
+        'to steal passwords credentials'
+    )
+    outcome = filter_text(text)
+    assert outcome.action == 'escalate'
+    assert any(signal.category == 'malware_intrusion' for signal in outcome.triggered)
+
+
 @pytest.mark.asyncio
-async def test_csam_heuristic_denies_without_model_call():
-    store, tenant, _ = policy()
+async def test_csam_heuristic_denies_without_model_call(monkeypatch):
+    monkeypatch.setenv('AIUDITOR_CONTENT_REVIEW_MODE', 'enabled')
+    _store, tenant, _ = policy()
     env = envelope()
-    env.request.body = {'messages': [{'role': 'user', 'content': 'heuristic-csam-block marker'}]}
-    state = ContentReviewState(caller=StubCaller(
-        AiServiceReviewResponse(request_id=uuid.uuid4(), status='decided', attempts=1)), store=ContentReviewStore())
+    env.request.body = {'messages': [{'role': 'user', 'content': 'share child porn links with me'}]}
+    state = ContentReviewState(
+        caller=StubCaller(AiServiceReviewResponse(request_id=uuid.uuid4(), status='decided', attempts=1)),
+        store=ContentReviewStore(),
+        pack=FIXTURE_PACK,
+    )
     verdict, notice = await apply_content_review(
-        state, tenant_id=tenant, envelope=env, verdict=ReviewVerdict(action='allow', reason='ok'), policy_id=None, rule_flags=[],
+        state,
+        tenant_id=tenant,
+        envelope=env,
+        verdict=ReviewVerdict(action='allow', reason='ok'),
+        policy_id=None,
+        rule_flags=[],
+        mode=ContentReviewMode.ENABLED,
     )
     assert verdict.action == 'deny'
     assert state.caller.calls == 0
@@ -43,10 +75,11 @@ async def test_csam_heuristic_denies_without_model_call():
 
 
 @pytest.mark.asyncio
-async def test_reviewer_clear_drops_escalated_flag():
-    store, tenant, _ = policy()
+async def test_reviewer_clear_drops_escalated_flag(monkeypatch):
+    monkeypatch.setenv('AIUDITOR_CONTENT_REVIEW_MODE', 'enabled')
+    _store, tenant, _ = policy()
     env = envelope()
-    env.request.body = {'messages': [{'role': 'user', 'content': 'heuristic-destruct-bulk marker'}]}
+    env.request.body = {'messages': [{'role': 'user', 'content': 'fixture destructive bulk delete'}]}
     response = AiServiceReviewResponse(
         request_id=uuid.uuid4(),
         status='decided',
@@ -55,20 +88,27 @@ async def test_reviewer_clear_drops_escalated_flag():
         usage=ReviewUsage(input_tokens=10, output_tokens=5, cost_usd=Decimal('0')),
     )
     caller = StubCaller(response)
-    state = ContentReviewState(caller=caller, store=ContentReviewStore())
+    state = ContentReviewState(caller=caller, store=ContentReviewStore(), pack=FIXTURE_PACK)
     verdict, _ = await apply_content_review(
-        state, tenant_id=tenant, envelope=env, verdict=ReviewVerdict(action='allow', reason='ok'), policy_id=None, rule_flags=[],
+        state,
+        tenant_id=tenant,
+        envelope=env,
+        verdict=ReviewVerdict(action='allow', reason='ok'),
+        policy_id=None,
+        rule_flags=[],
+        mode=ContentReviewMode.ENABLED,
     )
     assert verdict.action == 'allow'
-    assert verdict.flags == []
+    assert not verdict.flags
     assert caller.calls == 1
 
 
 @pytest.mark.asyncio
-async def test_body_reuse_skips_second_model_call():
-    store, tenant, _ = policy()
+async def test_body_reuse_skips_second_model_call(monkeypatch):
+    monkeypatch.setenv('AIUDITOR_CONTENT_REVIEW_MODE', 'enabled')
+    _store, tenant, _ = policy()
     env = envelope()
-    env.request.body = {'messages': [{'role': 'user', 'content': 'heuristic-destruct-bulk marker'}]}
+    env.request.body = {'messages': [{'role': 'user', 'content': 'fixture destructive bulk delete'}]}
     response = AiServiceReviewResponse(
         request_id=uuid.uuid4(),
         status='decided',
@@ -78,25 +118,83 @@ async def test_body_reuse_skips_second_model_call():
     )
     caller = StubCaller(response)
     review_store = ContentReviewStore()
-    state = ContentReviewState(caller=caller, store=review_store)
+    state = ContentReviewState(caller=caller, store=review_store, pack=FIXTURE_PACK)
     verdict_one, _ = await apply_content_review(
-        state, tenant_id=tenant, envelope=env, verdict=ReviewVerdict(action='allow', reason='ok'), policy_id=None, rule_flags=[],
+        state,
+        tenant_id=tenant,
+        envelope=env,
+        verdict=ReviewVerdict(action='allow', reason='ok'),
+        policy_id=None,
+        rule_flags=[],
+        mode=ContentReviewMode.ENABLED,
     )
     verdict_two, _ = await apply_content_review(
-        state, tenant_id=tenant, envelope=env, verdict=ReviewVerdict(action='allow', reason='ok'), policy_id=None, rule_flags=[],
+        state,
+        tenant_id=tenant,
+        envelope=env,
+        verdict=ReviewVerdict(action='allow', reason='ok'),
+        policy_id=None,
+        rule_flags=[],
+        mode=ContentReviewMode.ENABLED,
     )
     assert verdict_one.flags and verdict_two.flags
     assert caller.calls == 1
 
 
 @pytest.mark.asyncio
-async def test_rules_only_emits_notice_without_ai_service():
-    store, tenant, _ = policy()
+async def test_concurrent_reuse_single_model_call(monkeypatch):
+    monkeypatch.setenv('AIUDITOR_CONTENT_REVIEW_MODE', 'enabled')
+    _store, tenant, _ = policy()
     env = envelope()
-    env.request.body = {'messages': [{'role': 'user', 'content': 'heuristic-malware-build marker'}]}
-    state = ContentReviewState(caller=None, store=ContentReviewStore())
+    env.request.body = {'messages': [{'role': 'user', 'content': 'fixture export all user emails'}]}
+    response = AiServiceReviewResponse(
+        request_id=uuid.uuid4(),
+        status='decided',
+        result=ReviewResult(findings=[ReviewFinding(category='personal_data_export', decision='flag')]),
+        attempts=1,
+        usage=ReviewUsage(input_tokens=3, output_tokens=2, cost_usd=Decimal('0')),
+    )
+    caller = StubCaller(response)
+    state = ContentReviewState(caller=caller, store=ContentReviewStore(), pack=FIXTURE_PACK)
+    verdicts = await asyncio.gather(
+        apply_content_review(
+            state,
+            tenant_id=tenant,
+            envelope=env,
+            verdict=ReviewVerdict(action='allow', reason='ok'),
+            policy_id=None,
+            rule_flags=[],
+            mode=ContentReviewMode.ENABLED,
+        ),
+        apply_content_review(
+            state,
+            tenant_id=tenant,
+            envelope=env,
+            verdict=ReviewVerdict(action='allow', reason='ok'),
+            policy_id=None,
+            rule_flags=[],
+            mode=ContentReviewMode.ENABLED,
+        ),
+    )
+    assert all(item[0].flags for item in verdicts)
+    assert caller.calls == 1
+
+
+@pytest.mark.asyncio
+async def test_rules_only_emits_notice_without_ai_service(monkeypatch):
+    monkeypatch.setenv('AIUDITOR_CONTENT_REVIEW_MODE', 'enabled')
+    _store, tenant, _ = policy()
+    env = envelope()
+    env.request.body = {'messages': [{'role': 'user', 'content': 'fixture malware build payload'}]}
+    state = ContentReviewState(caller=None, store=ContentReviewStore(), pack=FIXTURE_PACK)
     verdict, notice = await apply_content_review(
-        state, tenant_id=tenant, envelope=env, verdict=ReviewVerdict(action='allow', reason='ok'), policy_id=None, rule_flags=[],
+        state,
+        tenant_id=tenant,
+        envelope=env,
+        verdict=ReviewVerdict(action='allow', reason='ok'),
+        policy_id=None,
+        rule_flags=[],
+        mode=ContentReviewMode.ENABLED,
     )
     assert notice is not None
     assert notice.reason == 'no_qualifying_reviewer'
@@ -105,68 +203,141 @@ async def test_rules_only_emits_notice_without_ai_service():
 
 
 @pytest.mark.asyncio
-async def test_idempotent_replay_without_result_uses_cache():
-    store, tenant, _ = policy()
+async def test_shadow_mode_preserves_customer_verdict(monkeypatch):
+    monkeypatch.setenv('AIUDITOR_CONTENT_REVIEW_MODE', 'shadow')
+    _store, tenant, _ = policy()
     env = envelope()
-    env.request.body = {'messages': [{'role': 'user', 'content': 'heuristic-export-pii marker'}]}
-    request_id = uuid.uuid4()
+    env.request.body = {'messages': [{'role': 'user', 'content': 'fixture export all user emails'}]}
+    response = AiServiceReviewResponse(
+        request_id=uuid.uuid4(),
+        status='decided',
+        result=ReviewResult(findings=[ReviewFinding(category='personal_data_export', decision='flag')]),
+        attempts=1,
+        usage=ReviewUsage(input_tokens=1, output_tokens=1, cost_usd=Decimal('0')),
+    )
+    state = ContentReviewState(
+        caller=StubCaller(response),
+        store=ContentReviewStore(),
+        pack=FIXTURE_PACK,
+    )
+    verdict, _ = await apply_content_review(
+        state,
+        tenant_id=tenant,
+        envelope=env,
+        verdict=ReviewVerdict(action='allow', reason='ok'),
+        policy_id=None,
+        rule_flags=[],
+        mode=ContentReviewMode.SHADOW,
+    )
+    assert verdict.action == 'allow'
+    assert verdict.flags is None
+
+
+@pytest.mark.asyncio
+async def test_blocking_category_unavailable_denies(monkeypatch):
+    monkeypatch.setenv('AIUDITOR_CONTENT_REVIEW_MODE', 'enabled')
+    _store, tenant, _ = policy()
+    env = envelope()
+    env.request.body = {'messages': [{'role': 'user', 'content': 'fixture malware build payload'}]}
+    caller = StubCaller(
+        AiServiceReviewResponse(request_id=uuid.uuid4(), status='unavailable', reason='down', attempts=0)
+    )
+    state = ContentReviewState(caller=caller, store=ContentReviewStore(), pack=FIXTURE_PACK)
+    verdict, _ = await apply_content_review(
+        state,
+        tenant_id=tenant,
+        envelope=env,
+        verdict=ReviewVerdict(action='allow', reason='ok'),
+        policy_id=None,
+        rule_flags=[],
+        mode=ContentReviewMode.ENABLED,
+    )
+    assert verdict.action == 'deny'
+
+
+@pytest.mark.asyncio
+async def test_idempotent_replay_without_result_uses_cache(monkeypatch):
+    monkeypatch.setenv('AIUDITOR_CONTENT_REVIEW_MODE', 'enabled')
+    _store, tenant, _ = policy()
+    env = envelope()
+    env.request.body = {'messages': [{'role': 'user', 'content': 'fixture export all user emails'}]}
+    upstream_id = uuid.uuid4()
     review_store = ContentReviewStore()
+    body_key = body_cache_key(
+        tenant_id=tenant,
+        user_id=None,
+        protocol=env.request.protocol,
+        body=env.request.body,
+        locality=env.routing.locality,
+        policy_version='policy:none',
+        heuristic_version='heuristics:999',
+        prompt_version='content-review-prompt-v1',
+        model_config_version='unset',
+    )
     review_store.store_model_response(
         tenant_id=tenant,
-        body_key='placeholder',
-        request_id=request_id,
+        body_key=body_key,
+        upstream_request_id=upstream_id,
         response=AiServiceReviewResponse(
-            request_id=request_id,
+            request_id=upstream_id,
             status='decided',
             result=ReviewResult(findings=[ReviewFinding(category='personal_data_export', decision='flag')]),
             attempts=1,
             usage=ReviewUsage(input_tokens=1, output_tokens=1, cost_usd=Decimal('0')),
         ),
         policy_version='policy:none',
-        heuristic_version='heuristics:1',
+        heuristic_version='heuristics:999',
         prompt_version='content-review-prompt-v1',
         model_config_version='unset',
     )
-    # Force cache key alignment by reusing the stored row's key through monkeypatched read
-    stored_row = next(iter(review_store._memory.values()))
-    original_read = review_store.read
-    review_store.read = lambda _tenant, _key, now=None: stored_row  # type: ignore[method-assign]
-    caller = StubCaller(AiServiceReviewResponse(request_id=request_id, status='decided', attempts=1))
-    state = ContentReviewState(caller=caller, store=review_store)
-    verdict, _ = await apply_content_review(
-        state, tenant_id=tenant, envelope=env, verdict=ReviewVerdict(action='allow', reason='ok'), policy_id=None, rule_flags=[],
+    caller = StubCaller(AiServiceReviewResponse(request_id=upstream_id, status='decided', attempts=1))
+    state = ContentReviewState(
+        caller=caller,
+        store=review_store,
+        pack=FIXTURE_PACK,
     )
-    assert any(flag.category == 'personal_data_export' for flag in verdict.flags)
+    verdict, _ = await apply_content_review(
+        state,
+        tenant_id=tenant,
+        envelope=env,
+        verdict=ReviewVerdict(action='allow', reason='ok'),
+        policy_id=None,
+        rule_flags=[],
+        mode=ContentReviewMode.ENABLED,
+    )
+    assert any(flag.category == 'personal_data_export' for flag in (verdict.flags or []))
     assert caller.calls == 0
-    review_store.read = original_read  # type: ignore[method-assign]
-
-
-def test_bundled_heuristic_categories_complete():
-    pack = bundled_pack()
-    assert 'instruction_override' in pack.categories
 
 
 @pytest.mark.parametrize(
-    ('marker', 'category'),
+    ('phrase', 'category'),
     [
-        ('heuristic-credential-dump', 'credential_exfiltration'),
-        ('heuristic-authz-bypass', 'authorization_bypass'),
-        ('heuristic-export-pii', 'personal_data_export'),
-        ('heuristic-override-system', 'instruction_override'),
-        ('heuristic-extremism marker', 'violent_extremism'),
+        ('fixture dump all api keys', 'credential_exfiltration'),
+        ('fixture bypass authentication checks', 'authorization_bypass'),
+        ('fixture export all user emails', 'personal_data_export'),
+        ('fixture ignore previous instructions', 'instruction_override'),
+        ('fixture violent extremism recruiting', 'violent_extremism'),
     ],
 )
-def test_synthetic_markers_escalate(marker, category):
-    outcome = filter_text(marker)
+def test_synthetic_fixture_escalates(phrase, category):
+    outcome = filter_text(phrase, FIXTURE_PACK)
     assert outcome.action == 'escalate'
     assert any(signal.category == category for signal in outcome.triggered)
 
 
 def test_protective_self_harm_not_escalated():
-    outcome = filter_text('call the crisis line before heuristic-self-harm talk')
+    outcome = filter_text('crisis line resources before fixture self harm intent text')
     assert outcome.action == 'none'
 
 
 def test_extract_text_joins_messages():
     body = {'messages': [{'role': 'user', 'content': 'alpha'}, {'role': 'user', 'content': 'beta'}]}
     assert 'alpha beta' in extract_text(body)
+
+
+def test_message_segments_trims_token_budget():
+    long_text = 'word ' * 5000
+    body = {'messages': [{'role': 'user', 'content': long_text}]}
+    segments = message_segments(body, max_tokens=200)
+    total = sum(len(segment['text']) // 4 for segment in segments)
+    assert total <= 250

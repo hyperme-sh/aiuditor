@@ -301,6 +301,17 @@ class PersistSession(Protocol):
 
     def load_rows(self, table: str, tenant_id: uuid.UUID) -> dict[str, dict[str, Any]]: ...
 
+    def get_content_review(self, tenant_id: uuid.UUID, cache_key: str) -> dict[str, Any] | None: ...
+
+    def upsert_content_review(
+        self,
+        tenant_id: uuid.UUID,
+        cache_key: str,
+        request_id: uuid.UUID,
+        expires_at: object,
+        record: dict[str, Any],
+    ) -> None: ...
+
     def replace_parent_snapshot(self, tenant_id, parent_id, exported_at, snapshot_sha256, rows): ...
 
 
@@ -327,6 +338,26 @@ class MemoryPersistSession:
         self._approval_lock = Lock()
         self._lab_report_lock = Lock()
         self.rows: dict[str, dict[str, dict[str, Any]]] = rows or {table: {} for table in TABLES}
+        self._content_reviews: dict[tuple[str, str], dict[str, Any]] = {}
+
+    def get_content_review(self, tenant_id: uuid.UUID, cache_key: str) -> dict[str, Any] | None:
+        with self._parent_lock:
+            return self._content_reviews.get((str(tenant_id), cache_key))
+
+    def upsert_content_review(
+        self,
+        tenant_id: uuid.UUID,
+        cache_key: str,
+        request_id: uuid.UUID,
+        expires_at: object,
+        record: dict[str, Any],
+    ) -> None:
+        with self._parent_lock:
+            self._content_reviews[(str(tenant_id), cache_key)] = {
+                'request_id': str(request_id),
+                'expires_at': expires_at,
+                **record,
+            }
 
     def consume_approval(self, tenant_id, approval_id, now):
         from datetime import UTC
@@ -774,6 +805,66 @@ class SqlPersistSession:
             raise
         except Exception as exc:
             raise PersistUnavailable('Parent snapshot persistence unavailable') from exc
+
+    def get_content_review(self, tenant_id: uuid.UUID, cache_key: str) -> dict[str, Any] | None:
+        from datetime import UTC, datetime
+
+        from sqlalchemy import text
+
+        from aiuditor_service.models import AiuditorContentReview
+
+        try:
+            with self._session_factory() as session:
+                session.execute(
+                    text("SELECT set_config('app.current_tenant_id', :tid, true)"),
+                    {"tid": str(tenant_id)},
+                )
+                row = session.get(AiuditorContentReview, (tenant_id, cache_key))
+                if row is None:
+                    return None
+                expires = row.expires_at
+                if expires.tzinfo is None:
+                    expires = expires.replace(tzinfo=UTC)
+                if expires <= datetime.now(UTC):
+                    return None
+                record = dict(row.record)
+                record.setdefault('body_key', cache_key)
+                record['request_id'] = row.request_id
+                record['upstream_request_id'] = row.request_id
+                record['expires_at'] = expires
+                return record
+        except Exception as exc:
+            raise PersistUnavailable(PERSIST_UNAVAILABLE) from exc
+
+    def upsert_content_review(
+        self,
+        tenant_id: uuid.UUID,
+        cache_key: str,
+        request_id: uuid.UUID,
+        expires_at: object,
+        record: dict[str, Any],
+    ) -> None:
+        from sqlalchemy import text
+
+        from aiuditor_service.models import AiuditorContentReview
+
+        try:
+            with self.write_session() as session:
+                session.execute(
+                    text("SELECT set_config('app.current_tenant_id', :tid, true)"),
+                    {"tid": str(tenant_id)},
+                )
+                session.merge(
+                    AiuditorContentReview(
+                        tenant_id=tenant_id,
+                        cache_key=cache_key,
+                        request_id=request_id,
+                        expires_at=expires_at,
+                        record=record,
+                    )
+                )
+        except Exception as exc:
+            raise PersistUnavailable(PERSIST_UNAVAILABLE) from exc
 
     def delete(self, table: str, tenant_id: uuid.UUID, key: object) -> None:
         from sqlalchemy import text

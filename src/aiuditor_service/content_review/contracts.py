@@ -72,6 +72,7 @@ class StoredContentReview(BaseModel):
 
     model_config = ConfigDict(extra='forbid')
     request_id: uuid.UUID
+    upstream_request_id: uuid.UUID
     body_key: str
     findings: list[ReviewFinding] = Field(default_factory=list)
     status: ReviewStatus
