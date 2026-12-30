@@ -3,12 +3,15 @@ import hashlib
 import json
 import logging
 import os
+import uuid
+from datetime import UTC, datetime
+
 from fastapi import HTTPException
 from controlplane_identity.internal_token import request_has_internal_token
-import uuid
+
 from aiuditor_service.domain.models import PolicyDisposition
 from aiuditor_service.policies import select_policy
-from aiuditor_service.routing_contracts import ModelSelector, RouteConstraint, ReviewVerdict, RoutingPolicy
+from aiuditor_service.routing_contracts import ModelSelector, ReviewFlag, RouteConstraint, ReviewVerdict, RoutingPolicy
 
 logger = logging.getLogger(__name__)
 
@@ -18,13 +21,40 @@ def matches(candidate, selectors):
                or (s.provider is not None and candidate.provider == s.provider) for s in selectors)
 
 
-def review(store, tenant, envelope):
+def _content_review_enabled() -> bool:
+    raw = os.environ.get('AIUDITOR_CONTENT_REVIEW', 'on').strip().lower()
+    return raw not in {'0', 'off', 'false', 'no', 'disabled'}
+
+
+def _rule_flags(tenant, *, purpose, prompt_class) -> list[ReviewFlag]:
+    from aiuditor_service.content_review.explanations import flag_for_category
+    from aiuditor_service.rules import public_flags
+
+    flags: list[ReviewFlag] = []
+    for rule in public_flags(tenant, purpose=purpose, prompt_class=prompt_class):
+        meta = flag_for_category(rule.prompt_class)
+        if meta is None:
+            continue
+        severity, explanation = meta
+        flags.append(
+            ReviewFlag(
+                flag_id=uuid.uuid4(),
+                category=rule.prompt_class,
+                severity=severity,  # type: ignore[arg-type]
+                explanation=explanation,
+            )
+        )
+    return flags
+
+
+def review_routing(store, tenant, envelope) -> tuple[ReviewVerdict, object | None, list[ReviewFlag]]:
     policy = select_policy(store, tenant, purpose=envelope.purpose,
         prompt_class=envelope.routing.job_class,
         connection_id=envelope.connection_id)
     rules = policy.routing_policy if policy and policy.routing_policy else RoutingPolicy()
     from aiuditor_service.rules import constraints
     pack_actions = constraints(tenant, purpose=envelope.purpose, prompt_class=envelope.routing.job_class)
+    rule_flags = _rule_flags(tenant, purpose=envelope.purpose, prompt_class=envelope.routing.job_class)
     if pack_actions & {'deny', 'hold'}:
         verdict = ReviewVerdict(action='deny', reason='Audit rules deny this request or require operator review')
     elif policy is None or policy.disposition != PolicyDisposition.ALLOW:
@@ -46,11 +76,83 @@ def review(store, tenant, envelope):
                 reason='Tenant routing policy permits these models',
                 route=RouteConstraint(allow_models=[ModelSelector(model_id=i) for i in ids]),
                 allowed_models=ids if envelope.event == 'upstream_refusal' else [])
+    if rule_flags and verdict.action != 'deny':
+        verdict.flags = rule_flags
+    policy_id = policy.id if policy else None
+    return verdict, policy_id, rule_flags
+
+
+def review(store, tenant, envelope):
+    verdict, policy_id, _ = review_routing(store, tenant, envelope)
+    if _content_review_enabled() and verdict.action != 'deny':
+        from aiuditor_service.content_review.heuristics import filter_text
+        from aiuditor_service.content_review.pipeline import flags_from_categories, merge_flags
+        from aiuditor_service.content_review.text import extract_text
+
+        text = extract_text(envelope.request.body)
+        try:
+            heuristic = filter_text(text)
+        except ValueError:
+            heuristic = None
+        if heuristic is not None and heuristic.action == 'block':
+            verdict = ReviewVerdict(action='deny', reason='Automated content policy blocked this request', flags=verdict.flags)
+        elif heuristic is not None and heuristic.triggered:
+            verdict.flags = merge_flags(verdict.flags, flags_from_categories({t.category for t in heuristic.triggered}))
     logger.info('conductor_review %s', json.dumps({
-        'tenant_id':str(tenant), 'request_id':envelope.request_id, 'event':envelope.event,
-        'request_sha256':hashlib.sha256(json.dumps(envelope.request.body, sort_keys=True, separators=(',', ':')).encode()).hexdigest(),
-        'policy_id':str(policy.id) if policy else None,
-        'verdict':verdict.model_dump(exclude_none=True)}, sort_keys=True))
+        'tenant_id': str(tenant), 'request_id': envelope.request_id, 'event': envelope.event,
+        'request_sha256': hashlib.sha256(json.dumps(envelope.request.body, sort_keys=True, separators=(',', ':')).encode()).hexdigest(),
+        'policy_id': str(policy_id) if policy_id else None,
+        'verdict': verdict.model_dump(mode='json', exclude_none=True)}, sort_keys=True))
+    return verdict
+
+
+async def review_async(request, store, tenant, envelope) -> ReviewVerdict:
+    verdict, policy_id, rule_flags = review_routing(store, tenant, envelope)
+    rules_only = None
+    if _content_review_enabled() and verdict.action != 'deny':
+        from aiuditor_service.content_review.pipeline import apply_content_review, build_content_review_state
+
+        state = getattr(request.app.state, 'content_review', None)
+        if state is None:
+            state = build_content_review_state()
+        user_id = None
+        header = request.headers.get('X-User-ID')
+        if header:
+            try:
+                user_id = uuid.UUID(header)
+            except ValueError:
+                user_id = None
+        verdict, rules_only = await apply_content_review(
+            state,
+            tenant_id=tenant,
+            envelope=envelope,
+            verdict=verdict,
+            policy_id=policy_id,
+            rule_flags=rule_flags,
+            user_id=user_id,
+        )
+    policy = select_policy(store, tenant, purpose=envelope.purpose,
+        prompt_class=envelope.routing.job_class, connection_id=envelope.connection_id)
+    logger.info('conductor_review %s', json.dumps({
+        'tenant_id': str(tenant), 'request_id': envelope.request_id, 'event': envelope.event,
+        'request_sha256': hashlib.sha256(json.dumps(envelope.request.body, sort_keys=True, separators=(',', ':')).encode()).hexdigest(),
+        'policy_id': str(policy.id) if policy else None,
+        'verdict': verdict.model_dump(mode='json', exclude_none=True)}, sort_keys=True))
+    if rules_only is not None:
+        from aiuditor_service.atomic_events import publish_owned_event
+        from aiuditor_service.events import REVIEW_RULES_ONLY_V1
+
+        payload = {
+            'reason': rules_only.reason,
+            'review_class': rules_only.review_class,
+            'request_id': str(rules_only.request_id),
+            'policy_version': rules_only.policy_version,
+            'heuristic_version': rules_only.heuristic_version,
+            'model_config_version': rules_only.model_config_version,
+            'occurred_at': datetime.now(UTC).isoformat(),
+            'subject': rules_only.subject.model_dump(mode='json'),
+        }
+        await publish_owned_event(request, tenant_id=tenant, event_type=REVIEW_RULES_ONLY_V1, payload=payload)
     return verdict
 
 

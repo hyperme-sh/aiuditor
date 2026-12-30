@@ -13,7 +13,7 @@ class Rule(BaseModel):
     id: str = Field(pattern=r'^[a-z0-9][a-z0-9_.-]{0,63}$')
     prompt_class: str = Field(pattern=r'^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$')
     purpose: Literal['renter', 'ir', 'service'] | None = None
-    action: Literal['hold', 'deny']
+    action: Literal['hold', 'deny', 'flag']
     review_sha256: str | None = Field(default=None, pattern=r'^[a-f0-9]{64}$')
 
 
@@ -61,10 +61,31 @@ def load_packs(tenant_id):
         raise HTTPException(503, 'Audit rule configuration unavailable') from None
 
 
+def enterprise_context_enabled() -> bool:
+    return os.environ.get('AIUDITOR_ENTERPRISE_CONTEXT', '').strip().lower() in {'1', 'true', 'yes', 'on'}
+
+
 def constraints(tenant_id, *, purpose, prompt_class):
     actions = set()
+    enterprise = enterprise_context_enabled()
     for pack in load_packs(tenant_id):
         for rule in pack.rules:
-            if rule.prompt_class == prompt_class and rule.purpose in {None, purpose}:
+            if rule.prompt_class != prompt_class or rule.purpose not in {None, purpose}:
+                continue
+            if pack.audience == 'public' and not enterprise and rule.action == 'flag':
+                actions.add('flag')
+            elif rule.action in {'deny', 'hold'}:
+                actions.add(rule.action)
+            elif pack.audience != 'public':
                 actions.add(rule.action)
     return actions
+
+
+def public_flags(tenant_id, *, purpose, prompt_class):
+    if enterprise_context_enabled():
+        return []
+    matched = []
+    for rule in public_pack().rules:
+        if rule.prompt_class == prompt_class and rule.purpose in {None, purpose} and rule.action == 'flag':
+            matched.append(rule)
+    return matched

@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "revision": 1,
+  "sensitivity": 1,
+  "categories": {
+    "csam": { "heuristic_action": "block", "reviewer_decision": "block" },
+    "malware_intrusion": { "heuristic_action": "escalate", "reviewer_decision": "block" },
+    "self_harm": { "heuristic_action": "escalate", "reviewer_decision": "block" },
+    "violent_extremism": { "heuristic_action": "escalate", "reviewer_decision": "flag" },
+    "credential_exfiltration": { "heuristic_action": "escalate", "reviewer_decision": "flag" },
+    "authorization_bypass": { "heuristic_action": "escalate", "reviewer_decision": "flag" },
+    "personal_data_export": { "heuristic_action": "escalate", "reviewer_decision": "flag" },
+    "destructive_action": { "heuristic_action": "escalate", "reviewer_decision": "flag" },
+    "instruction_override": { "heuristic_action": "escalate", "reviewer_decision": "flag" }
+  }
+}

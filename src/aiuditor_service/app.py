@@ -97,6 +97,10 @@ def create_app(
         app.state.suite_store = stores.suite_store
         app.state.admission_store = stores.admission_store
         app.state.candidate_store = stores.candidate_store
+        from aiuditor_service.content_review.pipeline import build_content_review_state
+        from aiuditor_service.content_review.store import ContentReviewStore
+
+        app.state.content_review = build_content_review_state(store=ContentReviewStore())
         logger.info(
             "AIuditor persist backend: %s role=%s writer=%s",
             type(persist).__name__,

@@ -58,7 +58,7 @@ def test_production_has_no_detached_or_shared_publisher():
             if isinstance(node,ast.AsyncFunctionDef) and any(isinstance(n,ast.Call) and isinstance(n.func,ast.Name)
                 and n.func.id in ('publish_owned_event','publish_contract') for n in ast.walk(node)):
                 found.add(node.name)
-    assert found==PRODUCERS|{'publish_contract','publish_allocation'}
+    assert found==PRODUCERS|{'publish_contract','publish_allocation','review_async'}
 
 
 @pytest.mark.parametrize('outcome',['commit','rollback','insert_failure','retry'])

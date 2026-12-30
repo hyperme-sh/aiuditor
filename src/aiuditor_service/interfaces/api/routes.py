@@ -1495,10 +1495,11 @@ async def evaluate_contract_route(
 
 
 from aiuditor_service.routing_contracts import ReviewEnvelope, ReviewVerdict
-from aiuditor_service.routing_review import review as review_routing, require_reviewer
+from aiuditor_service.routing_review import review_async, require_reviewer
 
 
 @router.post('/review', response_model=ReviewVerdict, response_model_exclude_none=True)
+@atomic_events
 async def review_conductor(request: Request, body: ReviewEnvelope) -> ReviewVerdict:
     tenant = require_reviewer(request)
-    return review_routing(_policies(request), tenant, body)
+    return await review_async(request, _policies(request), tenant, body)

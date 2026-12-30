@@ -24,12 +24,12 @@ def test_memory_witness_entrypoint_never_opens_database(monkeypatch, url):
 @pytest.mark.parametrize(
     ('revisions', 'missing_table', 'error'),
     [
-        (['aiuditor_0071_enforcement_claim'], False, None),
-        (['aiuditor_0072_additive'], False, None),
+        (['aiuditor_0072_content_review_cache'], False, None),
+        (['aiuditor_0073_additive'], False, None),
         (['aiuditor_0070_crawl_lease'], False, 'provision the candidate owner revision'),
-        (['aiuditor_0072_additive'], True, 'missing tables'),
+        (['aiuditor_0073_additive'], True, 'missing tables'),
         ([], False, 'exactly one owner revision'),
-        (['aiuditor_0071_enforcement_claim', 'aiuditor_0072_additive'], False, 'exactly one owner revision'),
+        (['aiuditor_0072_content_review_cache', 'aiuditor_0073_additive'], False, 'exactly one owner revision'),
     ],
 )
 def test_sql_witness_checks_schema_compatibility(monkeypatch, revisions, missing_table, error):
@@ -118,7 +118,7 @@ def test_packaged_bundle_retains_frozen_baseline_and_only_owner_chain():
     config = schema_startup.owner_config()
     script = ScriptDirectory.from_config(config)
     assert script.get_base() == 'aiuditor_0053_baseline'
-    assert script.get_current_head() == 'aiuditor_0071_enforcement_claim'
+    assert script.get_current_head() == 'aiuditor_0072_content_review_cache'
     entry = json.loads((schema_startup.ROOT / 'owner.json').read_text())
     assert hashlib.sha256((schema_startup.ROOT / 'versions/baseline.sql').read_bytes()).hexdigest() == entry['baseline_sha256']
     assert 'aiuditor_parent_snapshots' in entry['tables']
@@ -139,8 +139,8 @@ def test_installed_event_factory_uses_owned_outbox_without_a_legacy_database():
 @pytest.mark.parametrize(
     ('revision', 'tables', 'error'),
     [
-        ('aiuditor_0072_additive', {'aiuditor_policies'}, None),
-        ('aiuditor_0072_additive', set(), 'missing tables'),
+        ('aiuditor_0073_additive', {'aiuditor_policies'}, None),
+        ('aiuditor_0073_additive', set(), 'missing tables'),
         ('aiuditor_0071_different', {'aiuditor_policies'}, 'not newer'),
         ('aiuditor_0053_unknown', {'aiuditor_policies'}, 'not newer'),
         ('payment_9999_foreign', {'aiuditor_policies'}, 'not this owner chain'),
