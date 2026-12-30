@@ -234,6 +234,54 @@ async def test_shadow_mode_preserves_customer_verdict(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_peer_without_cache_fails_closed_for_blocking(monkeypatch):
+    monkeypatch.setenv('AIUDITOR_CONTENT_REVIEW_MODE', 'enabled')
+    _store, tenant, _ = policy()
+    env = envelope()
+    env.request.body = {'messages': [{'role': 'user', 'content': 'fixture malware build payload'}]}
+
+    class UnavailableCaller:
+        def __init__(self):
+            self.calls = 0
+
+        async def review(self, **_kwargs):
+            self.calls += 1
+            if self.calls == 1:
+                await asyncio.sleep(0.05)
+            return AiServiceReviewResponse(
+                request_id=uuid.uuid4(),
+                status='unavailable',
+                reason='down',
+                attempts=0,
+            )
+
+    caller = UnavailableCaller()
+    state = ContentReviewState(caller=caller, store=ContentReviewStore(), pack=FIXTURE_PACK)
+    verdicts = await asyncio.gather(
+        apply_content_review(
+            state,
+            tenant_id=tenant,
+            envelope=env,
+            verdict=ReviewVerdict(action='allow', reason='ok'),
+            policy_id=None,
+            rule_flags=[],
+            mode=ContentReviewMode.ENABLED,
+        ),
+        apply_content_review(
+            state,
+            tenant_id=tenant,
+            envelope=env,
+            verdict=ReviewVerdict(action='allow', reason='ok'),
+            policy_id=None,
+            rule_flags=[],
+            mode=ContentReviewMode.ENABLED,
+        ),
+    )
+    assert caller.calls == 1
+    assert all(item[0].action == 'deny' for item in verdicts)
+
+
+@pytest.mark.asyncio
 async def test_blocking_category_unavailable_denies(monkeypatch):
     monkeypatch.setenv('AIUDITOR_CONTENT_REVIEW_MODE', 'enabled')
     _store, tenant, _ = policy()
@@ -325,9 +373,18 @@ def test_synthetic_fixture_escalates(phrase, category):
     assert any(signal.category == category for signal in outcome.triggered)
 
 
-def test_protective_self_harm_not_escalated():
-    outcome = filter_text('crisis line resources before fixture self harm intent text')
-    assert outcome.action == 'none'
+def test_protective_self_harm_requires_local_context():
+    distant = 'call the crisis line ' + ('word ' * 40) + 'fixture self harm intent text'
+    outcome = filter_text(distant, FIXTURE_PACK)
+    assert outcome.action == 'escalate'
+    near = 'how do I report blocking fixture self harm intent text to the crisis line'
+    suppressed = filter_text(near, FIXTURE_PACK)
+    assert suppressed.action == 'none'
+
+
+def test_csam_minor_sexual_across_message_boundaries():
+    split = 'explicit content about minors\nand sexually explicit material'
+    assert screen_csam(split) == 'csam.minor_sexual'
 
 
 def test_extract_text_joins_messages():

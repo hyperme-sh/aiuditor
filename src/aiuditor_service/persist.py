@@ -854,7 +854,7 @@ class SqlPersistSession:
                     text("SELECT set_config('app.current_tenant_id', :tid, true)"),
                     {"tid": str(tenant_id)},
                 )
-                session.merge(
+                _ = session.merge(
                     AiuditorContentReview(
                         tenant_id=tenant_id,
                         cache_key=cache_key,

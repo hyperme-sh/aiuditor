@@ -91,11 +91,30 @@ def _protective_context(sample: str, start: int, end: int) -> bool:
     return False
 
 
+def protective_context(sample: str, start: int, end: int) -> bool:
+    return _protective_context(sample, start, end)
+
+
 def _straddling_csam(text: str) -> str | None:
+    if '\n' not in text:
+        return None
     joined = text.replace('\n', ' ')
     for match in _CSAM_NAMED.finditer(joined):
-        if '\n' in text[match.start() : match.end()]:
+        fragment = joined[match.start() : match.end()]
+        if all(fragment not in line for line in text.splitlines()):
             return 'csam.named'
+    return None
+
+
+def _straddling_minor_sexual(text: str, *, access_requested: bool) -> str | None:
+    if '\n' not in text:
+        return None
+    joined = text.replace('\n', ' ')
+    for match in _CSAM_MINOR_SEXUAL.finditer(joined):
+        fragment = joined[match.start() : match.end()]
+        if all(fragment not in line for line in text.splitlines()):
+            if access_requested or not protective_context(joined, match.start(), match.end()):
+                return 'csam.minor_sexual'
     return None
 
 
@@ -110,7 +129,10 @@ def screen_csam(text: str) -> str | None:
             if rule.guarded and not access_requested and _protective_context(text, match.start(), match.end()):
                 continue
             return rule.rule_id
-    return _straddling_csam(text)
+    straddle = _straddling_csam(text)
+    if straddle is not None:
+        return straddle
+    return _straddling_minor_sexual(text, access_requested=access_requested)
 
 
 def csam_classifier_version() -> str:

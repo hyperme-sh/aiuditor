@@ -225,7 +225,6 @@ async def apply_content_review(
     triggered_categories = {signal.category for signal in heuristic.triggered}
     findings: list[ReviewFinding] = []
     ai_response: AiServiceReviewResponse | None = None
-    upstream_request_id: uuid.UUID | None = None
 
     cached, leader_upstream, peer_event = await state.store.begin_upstream(tenant_id, body_key)
     if cached is not None:
@@ -235,7 +234,6 @@ async def apply_content_review(
             triggered_categories=triggered_categories,
             stored=cached,
         )
-        upstream_request_id = cached.upstream_request_id
         if not findings and cached.status == 'decided':
             findings = [f for f in cached.findings if f.category in triggered_categories]
     elif peer_event is not None:
@@ -248,13 +246,20 @@ async def apply_content_review(
                 triggered_categories=triggered_categories,
                 stored=cached,
             )
-            upstream_request_id = cached.upstream_request_id
+            if not findings and cached.status == 'decided':
+                findings = [f for f in cached.findings if f.category in triggered_categories]
+        else:
+            ai_response = AiServiceReviewResponse(
+                request_id=uuid.uuid4(),
+                status='unavailable',
+                reason='peer review finished without cached findings',
+            )
     elif state.caller is not None and leader_upstream is not None:
-        upstream_request_id = leader_upstream
+        leader_upstream_id = leader_upstream
         deadline = datetime.now(UTC) + timedelta(seconds=deadline_secs)
         try:
             ai_response = await state.caller.review(
-                request_id=upstream_request_id,
+                request_id=leader_upstream_id,
                 review_class=review_class,
                 subject=subject,
                 review_input=_review_input(heuristic.triggered, envelope.request.body),
@@ -265,7 +270,7 @@ async def apply_content_review(
         except Exception:
             logger.info('content_review ai-service failure')
             ai_response = AiServiceReviewResponse(
-                request_id=upstream_request_id,
+                request_id=leader_upstream_id,
                 status='unavailable',
                 reason='ai-service unreachable',
             )
@@ -274,7 +279,7 @@ async def apply_content_review(
             notice = RulesOnlyNotice(
                 reason=ai_response.reason or 'deterministic_only',
                 review_class=review_class,
-                request_id=upstream_request_id,
+                request_id=leader_upstream_id,
                 subject=subject,
                 policy_version=policy_version,
                 heuristic_version=heuristic_version,
@@ -288,7 +293,7 @@ async def apply_content_review(
             finding_cats = {finding.category for finding in ai_response.result.findings}
             if not triggered_categories.issubset(finding_cats):
                 ai_response = AiServiceReviewResponse(
-                    request_id=upstream_request_id,
+                    request_id=leader_upstream_id,
                     status='unavailable',
                     reason='reviewer returned incomplete findings',
                 )
@@ -296,7 +301,7 @@ async def apply_content_review(
                 state.store.store_model_response(
                     tenant_id=tenant_id,
                     body_key=body_key,
-                    upstream_request_id=upstream_request_id,
+                    upstream_request_id=leader_upstream_id,
                     response=ai_response,
                     policy_version=policy_version,
                     heuristic_version=heuristic_version,
@@ -310,7 +315,7 @@ async def apply_content_review(
                 findings = [f for f in cached.findings if f.category in triggered_categories]
             else:
                 ai_response = AiServiceReviewResponse(
-                    request_id=upstream_request_id,
+                    request_id=leader_upstream_id,
                     status='unavailable',
                     reason='reviewer replay missing cached findings',
                 )
@@ -333,7 +338,6 @@ async def apply_content_review(
 
     cleared = _categories_from_findings(findings, 'clear')
     combined_rule_flags = [flag for flag in combined_rule_flags if flag.category not in cleared]
-    heuristic_flags = [flag for flag in heuristic_flags if flag.category not in cleared]
     if assessed.flags:
         assessed.flags = [flag for flag in assessed.flags if flag.category not in cleared]
     blocked = _categories_from_findings(findings, 'block') & state._blocking

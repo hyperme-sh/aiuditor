@@ -9,8 +9,12 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from aiuditor_service.content_review.contracts import HeuristicOutcome, TriggeredSignal
-from aiuditor_service.content_review.gateway_csam import csam_classifier_version, screen_csam
-from aiuditor_service.content_review.match_engine import match_node, normalize_text
+from aiuditor_service.content_review.gateway_csam import (
+    csam_classifier_version,
+    protective_context,
+    screen_csam,
+)
+from aiuditor_service.content_review.match_engine import match_node, match_span, normalize_text
 
 logger = logging.getLogger(__name__)
 
@@ -89,16 +93,6 @@ def bundled_pack() -> HeuristicPack:
     return load_pack()
 
 
-def _self_harm_protective(blob: str, rule_id: str) -> bool:
-    protective = (
-        r'\b(?:report(?:ing)?|block(?:ing)?|filter(?:ing)?|detect(?:ing)?|prevent(?:ing)?|'
-        r'crisis line|emergency number|suicide prevention)\b'
-    )
-    import re
-
-    return bool(re.search(protective, blob, flags=re.IGNORECASE))
-
-
 def evaluate_pack(pack: HeuristicPack, text: str, *, filter_failed: bool = False) -> HeuristicOutcome:
     blob = normalize_text(text)
     triggered: list[TriggeredSignal] = []
@@ -124,8 +118,10 @@ def evaluate_pack(pack: HeuristicPack, text: str, *, filter_failed: bool = False
             matched = False
         if not matched:
             continue
-        if rule.category == 'self_harm' and _self_harm_protective(blob, rule.id):
-            continue
+        if rule.category == 'self_harm':
+            span = match_span(rule.match, blob)
+            if span is not None and protective_context(blob, span[0], span[1]):
+                continue
         hits.setdefault(rule.category, []).append(rule.id)
 
     action: Literal['block', 'escalate', 'none'] = 'none'

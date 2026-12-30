@@ -137,9 +137,9 @@ class ContentReviewStore:
                 return None, inflight.upstream_request_id, None
             return None, None, inflight.event
 
-    async def wait_for_peer(self, event: threading.Event, *, timeout: float) -> None:
+    async def wait_for_peer(self, event: threading.Event, *, timeout: float) -> bool:
         loop = asyncio.get_running_loop()
-        await loop.run_in_executor(None, lambda: event.wait(timeout))
+        return await loop.run_in_executor(None, lambda: event.wait(timeout))
 
     def finish_upstream(self, tenant_id: uuid.UUID, body_key: str) -> None:
         key = self._bucket_key(tenant_id, body_key)

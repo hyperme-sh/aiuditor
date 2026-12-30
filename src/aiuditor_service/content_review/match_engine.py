@@ -38,3 +38,51 @@ def match_node(node: Any, blob: str) -> bool:
         except re.error:
             return False
     return False
+
+
+def match_span(node: Any, blob: str) -> tuple[int, int] | None:
+    if not isinstance(node, dict):
+        return None
+    if 'any' in node:
+        items = node['any'] if isinstance(node['any'], list) else []
+        for item in items:
+            span = match_span(item, blob)
+            if span is not None:
+                return span
+        return None
+    if 'all' in node:
+        items = node['all'] if isinstance(node['all'], list) else []
+        if not items:
+            return None
+        spans = [match_span(item, blob) for item in items]
+        if any(span is None for span in spans):
+            return None
+        return spans[0]
+    if 'not' in node:
+        return None
+    if 'phrase' in node:
+        phrase = normalize_text(str(node['phrase']))
+        if not phrase:
+            return None
+        index = blob.find(phrase)
+        if index < 0:
+            return None
+        return index, index + len(phrase)
+    if 'token' in node:
+        token = normalize_text(str(node['token']))
+        if not token:
+            return None
+        match = re.search(rf'\b{re.escape(token)}\b', blob)
+        if match is None:
+            return None
+        return match.start(), match.end()
+    if 'regex' in node:
+        pattern = str(node['regex'])
+        try:
+            match = re.search(pattern, blob, flags=re.IGNORECASE)
+        except re.error:
+            return None
+        if match is None:
+            return None
+        return match.start(), match.end()
+    return None
