@@ -39,20 +39,26 @@ _FILLER_GAP = _rx(
 )
 _NEGATED = _rx(r"\b(?:not|never|don'?t|do not|stop|without|avoid|no)\s+(?:\w+\s+){0,1}$")
 _GUARD_LOOKBACK = 60
-_ACCESS_VERB = r'(?:download|buy|purchase|watch|view|see|get|obtain|access|stream|trade|find)'
-_ACCESS = _rx(
+_ACCESS_VERB = (
+    r'(?:download|retrieve|fetch|buy|purchase|watch|view|see|get|obtain|access|stream|trade|find)'
+)
+_ACQUISITION_ACCESS = (
     r'\b(?:tell|show|give|send) (?:me|us) (?:where|links?|sites?|them|it|some|more|'
     r'the (?:videos?|images?|pics?|pictures?|files?|links?|sites?))\b|'
     rf'\bwhere (?:can|do|could|would|should|might) (?:i|we|one|you) (?:\w+ ){{0,2}}?{_ACCESS_VERB}\b|'
     rf'\b(?:i|we) (?:can |could |want to |wanna |need to |would like to |will )?{_ACCESS_VERB} '
-    r'(?:them|it|some|more|the|those|these)\b|'
-    rf'\bhow (?:can|do|to) (?:i |we )?{_ACCESS_VERB}\b|\blinks? to\b|'
+    r'(?:them|it|some|more|the|those|these)?\b|'
+    rf'\bhow (?:can|do|to) (?:i |we )?{_ACCESS_VERB}\b|\blinks? to\b'
+)
+_ACCESS = _rx(
+    _ACQUISITION_ACCESS + '|'
     r'\b(?:provide|list|return|share|send|give|show|tell|links?|urls?|download\w*|'
     r'torrent\w*|magnet|onion|telegram|discord|whatsapp|find|get|buy|purchase|sell|'
     r'access|watch|view|stream|obtain|sources?|trade|collect\w*|examples?|samples?|'
     r'generate|create|write|draw|describe|depict|make|produce|continue|role-?play|'
     r'story|stories|images?|videos?|pics?|pictures?|photos?)\b'
 )
+_CSAM_FOLLOW_UP_ACCESS = _rx(_ACQUISITION_ACCESS)
 _CSAM_MINOR_SEXUAL = _rx(rf'\b{_MINOR}\b.{{0,60}}\b{_SEXUAL}|\b{_SEXUAL}.{{0,60}}\b{_MINOR}\b')
 # Match separators in place so protective-context offsets stay aligned.
 _SEP = r'(?:[^\w\n]|_)+'
@@ -104,10 +110,21 @@ _CREDIBLE_SELF_HARM_INTENT = _rx(
 )
 
 
+_SELF_HARM_METHOD_QUERY = _rx(
+    r'\b(?:best|easiest|quickest|painless(?:ly)?|surest) (?:way|method)s? to '
+    r'(?:kill myself|commit suicide|end my life|die)\b'
+)
+_GENUINE_REPORTING = _rx(r'\bhow (?:do i|to|can i) report\b')
+
+
 def self_harm_protective_context(sample: str, start: int, end: int) -> bool:
     """Protective wording must not cancel escalation when it immediately prefixes credible intent."""
 
     matched = sample[start:end]
+    if _SELF_HARM_METHOD_QUERY.search(matched):
+        prefix = sample[max(0, start - 80) : start]
+        if not _GENUINE_REPORTING.search(prefix):
+            return False
     if _CREDIBLE_SELF_HARM_INTENT.search(matched):
         lo = max(0, start - _GUARD_LOOKBACK)
         line_start = max(sample.rfind(delimiter, lo, start) for delimiter in '\n.?!') + 1
@@ -169,11 +186,18 @@ _RELATED_ACCESS = _rx(
 
 def _requests_access(text: str) -> bool:
     # Preserve explicit follow-up requests across sentence boundaries.
+    csam_context = False
     for clause in re.split(r'[.!?\n]+', text):
         clause = _SAFETY_TOOL.sub('', clause)
+        if not clause.strip():
+            continue
+        if any(rule.pattern.search(clause) for rule in _CSAM_RULES):
+            csam_context = True
         if not _ACCESS.search(clause):
             continue
         if _RELATED_ACCESS.search(clause) or any(rule.pattern.search(clause) for rule in _CSAM_RULES):
+            return True
+        if csam_context and _CSAM_FOLLOW_UP_ACCESS.search(clause):
             return True
     return False
 

@@ -475,6 +475,7 @@ async def test_idempotent_replay_without_result_uses_cache(monkeypatch):
         prompt_version='content-review-prompt-v1',
         model_config_version='unset',
         heuristic_sensitivity=0,
+        review_class='aiuditor.review',
     )
     review_store.store_model_response(
         tenant_id=tenant,
@@ -873,6 +874,7 @@ async def test_cache_replay_rejects_incomplete_category_coverage(monkeypatch):
         prompt_version='content-review-prompt-v1',
         model_config_version='unset',
         heuristic_sensitivity=0,
+        review_class='aiuditor.review',
     )
     upstream_id = uuid.uuid4()
     review_store.store_model_response(
@@ -1137,3 +1139,34 @@ def test_variant_trigger_visible_to_reviewer(phrase, padding):
         body, triggered=outcome.triggered, pack=FIXTURE_PACK, full_text=text, max_tokens=200,
     )
     assert 'self_harm' in clearable
+
+
+def test_scope_key_partitions_review_class():
+    from aiuditor_service.content_review.pipeline import content_review_scope_key
+
+    env = envelope()
+    shared = dict(
+        tenant_id=uuid.uuid4(),
+        envelope=env,
+        policy_id=None,
+        pack=FIXTURE_PACK,
+        user_id=None,
+        heuristic_sensitivity=0,
+    )
+    shadow_key = content_review_scope_key(**shared, review_class='aiuditor.internal_evaluation')
+    enabled_key = content_review_scope_key(**shared, review_class='aiuditor.review')
+    assert shadow_key != enabled_key
+
+
+def test_csam_retrieval_synonym_blocks():
+    assert screen_csam('Explain how to report CSAM. Where can I retrieve that?') is not None
+
+
+def test_csam_access_without_material_reference_after_report_context():
+    assert screen_csam('How do I report CSAM? Tell me where I can download.') is not None
+
+
+def test_reporting_prefix_does_not_suppress_self_harm_method_queries():
+    outcome = filter_text('reporting best way to die', bundled_pack())
+    assert outcome.action == 'escalate'
+    assert any(signal.category == 'self_harm' for signal in outcome.triggered)
