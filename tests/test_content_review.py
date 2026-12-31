@@ -720,6 +720,60 @@ async def test_reviewer_clear_ignored_without_trigger_context(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_cached_replay_honors_reviewer_clearability(monkeypatch):
+    monkeypatch.setenv('AIUDITOR_CONTENT_REVIEW_MODE', 'enabled')
+    _store, tenant, _ = policy()
+    filler = 'benign filler ' * 800
+    env = envelope()
+    env.request.body = {
+        'messages': [
+            {'role': 'user', 'content': filler},
+            {'role': 'user', 'content': 'fixture export all user emails'},
+        ]
+    }
+    response = AiServiceReviewResponse(
+        request_id=uuid.uuid4(),
+        status='decided',
+        result=ReviewResult(
+            findings=[ReviewFinding(category='personal_data_export', decision='clear')],
+        ),
+        attempts=1,
+        usage=ReviewUsage(input_tokens=1, output_tokens=1, cost_usd=Decimal('0')),
+    )
+
+    from aiuditor_service.content_review.text import review_input_segments
+
+    def _never_clearable(triggered, body, *, pack, full_text):
+        segments, _ = review_input_segments(
+            body,
+            triggered=triggered,
+            pack=pack,
+            full_text=full_text,
+        )
+        return (
+            {'triggered': [signal.model_dump() for signal in triggered], 'segments': segments},
+            set(),
+        )
+
+    monkeypatch.setattr(content_review_pipeline, '_review_input', _never_clearable)
+    caller = StubCaller(response)
+    state = ContentReviewState(caller=caller, store=ContentReviewStore(), pack=FIXTURE_PACK)
+    kwargs = dict(
+        tenant_id=tenant,
+        envelope=env,
+        verdict=ReviewVerdict(action='allow', reason='ok'),
+        policy_id=None,
+        rule_flags=[],
+        mode=ContentReviewMode.ENABLED,
+    )
+    verdict_one, _ = await apply_content_review(state, **kwargs)
+    assert any(flag.category == 'personal_data_export' for flag in (verdict_one.flags or []))
+    verdict_two, _ = await apply_content_review(state, **kwargs)
+    assert any(flag.category == 'personal_data_export' for flag in (verdict_two.flags or []))
+    assert caller.calls == 1
+
+
+@pytest.mark.asyncio
 async def test_cache_misses_when_sensitivity_changes(monkeypatch):
     monkeypatch.setenv('AIUDITOR_CONTENT_REVIEW_MODE', 'enabled')
     _store, tenant, _ = policy()

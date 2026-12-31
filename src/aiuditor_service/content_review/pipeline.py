@@ -538,6 +538,14 @@ async def apply_content_review(
         )
         return rules_verdict, notice
 
+    if reviewer_clearable is None and triggered_categories:
+        _, reviewer_clearable = _review_input(
+            heuristic.triggered,
+            envelope.request.body,
+            pack=state.pack,
+            full_text=text,
+        )
+
     cleared = _categories_from_findings(findings, 'clear')
     if reviewer_clearable is not None:
         cleared &= reviewer_clearable
