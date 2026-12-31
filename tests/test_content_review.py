@@ -1057,3 +1057,36 @@ def test_blocking_pack_matches_punctuation_boundaries(separator):
     outcome = filter_text(text, bundled_pack())
     assert outcome.action == 'escalate'
     assert any(signal.category == 'self_harm' for signal in outcome.triggered)
+
+
+
+async def test_only_current_leader_can_release_review():
+    store = ContentReviewStore()
+    tenant = uuid.uuid4()
+    _, leader, _ = await store.begin_upstream(tenant, 'key')
+    _, _, follower = await store.begin_upstream(tenant, 'key')
+    assert not await store.wait_for_peer(follower, timeout=0)
+    store.finish_upstream(tenant, 'key', uuid.uuid4())
+    assert (await store.begin_upstream(tenant, 'key'))[2] is follower
+    store.finish_upstream(tenant, 'key', leader)
+    assert follower.is_set()
+    _, replacement, _ = await store.begin_upstream(tenant, 'key')
+    store.finish_upstream(tenant, 'key', leader)
+    assert (await store.begin_upstream(tenant, 'key'))[1] is None
+    store.finish_upstream(tenant, 'key', replacement)
+
+
+def test_repeated_exports_in_visible_prefix_can_be_cleared():
+    from aiuditor_service.content_review.contracts import TriggeredSignal
+    from aiuditor_service.content_review.text import review_input_segments
+
+    text = 'Explain fixture export all user emails. ' * 2 + 'background ' * 700
+    body = {'messages': [{'role': 'user', 'content': text}]}
+    _, clearable = review_input_segments(
+        body,
+        triggered=[TriggeredSignal(category='personal_data_export', rule_id='fixture.export')],
+        pack=FIXTURE_PACK,
+        full_text=extract_text(body),
+        max_tokens=200,
+    )
+    assert 'personal_data_export' in clearable

@@ -72,3 +72,5 @@ Cache reads and writes use the synchronous owner session when scoped, otherwise 
 Named material terms accept punctuation between words while retaining original offsets for reporting context.
 
 Blocking reviewer categories also check punctuation-separated words alongside original and compact text.
+
+Repeated triggers fully visible in the initial reviewer segments remain eligible for clearance. Only the current upstream request can release its single-flight reservation.

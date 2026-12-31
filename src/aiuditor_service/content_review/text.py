@@ -161,12 +161,13 @@ def _snippet_includes_surrounding_context(blob: str, span: tuple[int, int], snip
 
 
 def _has_other_trigger(
-    pack: HeuristicPack, category: str, blob: str, compact: str, span: tuple[int, int]
+    pack: HeuristicPack, category: str, blob: str, compact: str, span: tuple[int, int], prefix: str
 ) -> bool:
     """One supplemental window cannot establish coverage of another trigger."""
     from aiuditor_service.content_review.match_engine import match_node
 
-    remainder = blob[:span[0]] + ' ' + blob[span[1]:]
+    visible = len(prefix) if blob.startswith(prefix) else 0
+    remainder = blob[visible:span[0]] + ' ' + blob[max(visible, span[1]):]
     return any(
         rule.category == category
         and (match_node(rule.match, remainder) or (compact != blob and match_node(rule.match, compact)))
@@ -197,7 +198,8 @@ def review_input_segments(
     used_tokens = sum(_estimate_tokens(segment['text']) for segment in segments)
     remaining_tokens = max(0, max_tokens - used_tokens)
     blob = normalize_text(full_text)
-    truncated = not _segment_covered(covered, blob)
+    prefix = normalize_text(covered)
+    truncated = prefix != blob
     compact = normalize_text_compact(full_text)
     rules = {rule.id: rule for rule in pack.rules}
     clearable: set[str] = set()
@@ -212,7 +214,7 @@ def review_input_segments(
             if span is None:
                 context = ''
             else:
-                if truncated and _has_other_trigger(pack, signal.category, blob, compact, span):
+                if truncated and _has_other_trigger(pack, signal.category, blob, compact, span, prefix):
                     continue
                 context = _match_context_window(blob, span)
         if context and _segment_covered(covered, context):

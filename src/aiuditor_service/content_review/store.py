@@ -157,12 +157,14 @@ class ContentReviewStore:
         loop = asyncio.get_running_loop()
         return await loop.run_in_executor(None, lambda: event.wait(timeout))
 
-    def finish_upstream(self, tenant_id: uuid.UUID, body_key: str) -> None:
+    def finish_upstream(self, tenant_id: uuid.UUID, body_key: str, owner: uuid.UUID) -> None:
         key = self._bucket_key(tenant_id, body_key)
         with self._thread_lock:
-            inflight = self._inflight.pop(key, None)
-        if inflight is not None:
-            inflight.event.set()
+            inflight = self._inflight.get(key)
+            if inflight is None or inflight.upstream_request_id != owner:
+                return
+            del self._inflight[key]
+        inflight.event.set()
 
     def store_model_response(
         self,
@@ -192,10 +194,7 @@ class ContentReviewStore:
             prompt_version=prompt_version,
             model_config_version=model_config_version,
         )
-        try:
-            self.put(tenant_id, row)
-        finally:
-            self.finish_upstream(tenant_id, body_key)
+        self.put(tenant_id, row)
         return row
 
     @staticmethod
