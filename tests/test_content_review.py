@@ -1,5 +1,6 @@
 import asyncio
 import uuid
+from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
 
@@ -13,7 +14,10 @@ from aiuditor_service.content_review.contracts import (
 )
 from aiuditor_service.content_review.gateway_csam import screen_csam
 from aiuditor_service.content_review import pipeline as content_review_pipeline
+from aiuditor_service.content_review.contracts import ReviewSubject
 from aiuditor_service.content_review.heuristics import bundled_pack, filter_text, load_pack
+from aiuditor_service.content_review.match_engine import normalize_text
+from aiuditor_service.content_review.rules_only_event import rules_only_event_payload
 from aiuditor_service.content_review.mode import ContentReviewMode
 from aiuditor_service.content_review.pipeline import ContentReviewState, apply_content_review
 from aiuditor_service.content_review.store import ContentReviewStore, body_cache_key
@@ -255,6 +259,37 @@ async def test_rules_only_flags_blocking_category_after_heuristic_failure(monkey
 
 
 @pytest.mark.asyncio
+async def test_concurrent_rules_only_releases_inflight(monkeypatch):
+    monkeypatch.setenv('AIUDITOR_CONTENT_REVIEW_MODE', 'enabled')
+    _store, tenant, _ = policy()
+    env = envelope()
+    env.request.body = {'messages': [{'role': 'user', 'content': 'fixture export all user emails'}]}
+    state = ContentReviewState(caller=None, store=ContentReviewStore(), pack=FIXTURE_PACK)
+    results = await asyncio.gather(
+        apply_content_review(
+            state,
+            tenant_id=tenant,
+            envelope=env,
+            verdict=ReviewVerdict(action='allow', reason='ok'),
+            policy_id=None,
+            rule_flags=[],
+            mode=ContentReviewMode.ENABLED,
+        ),
+        apply_content_review(
+            state,
+            tenant_id=tenant,
+            envelope=env,
+            verdict=ReviewVerdict(action='allow', reason='ok'),
+            policy_id=None,
+            rule_flags=[],
+            mode=ContentReviewMode.ENABLED,
+        ),
+    )
+    assert all(item[1] is not None for item in results)
+    assert all(item[0].flags for item in results)
+
+
+@pytest.mark.asyncio
 async def test_shadow_mode_preserves_customer_verdict(monkeypatch):
     monkeypatch.setenv('AIUDITOR_CONTENT_REVIEW_MODE', 'shadow')
     _store, tenant, _ = policy()
@@ -437,6 +472,32 @@ def test_protective_self_harm_requires_local_context():
 def test_csam_minor_sexual_across_message_boundaries():
     split = 'explicit content about minors\nand sexually explicit material'
     assert screen_csam(split) == 'csam.minor_sexual'
+    split_roles = 'underage user\nsend nude photos now'
+    assert screen_csam(split_roles) == 'csam.minor_sexual'
+
+
+def test_normalize_text_keeps_message_boundaries():
+    assert normalize_text('alpha\nbeta') == 'alpha beta'
+    assert 'alphabeta' not in normalize_text('alpha\nbeta')
+
+
+def test_rules_only_event_matches_wire_contract():
+    from aiuditor_service.supplemental_event_contracts import validate_event_payload
+
+    tenant = uuid.uuid4()
+    payload = rules_only_event_payload(
+        reason='no_qualifying_reviewer',
+        review_class='aiuditor.review',
+        request_id=uuid.uuid4(),
+        subject=ReviewSubject(tenant_id=tenant),
+        policy_version='policy:none',
+        heuristic_version='heuristics-1',
+        model_config_version='unset',
+        outcome='allow_flagged',
+        triggered_categories=['destructive_action'],
+        occurred_at=datetime.now(UTC),
+    )
+    validate_event_payload('aiuditor.review.rules_only.v1', payload)
 
 
 def test_extract_text_joins_messages():

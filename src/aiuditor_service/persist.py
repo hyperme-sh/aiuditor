@@ -680,7 +680,7 @@ class SqlPersistSession:
                 text("SELECT set_config('app.current_tenant_id', :tid, true)"),
                 {"tid": str(tenant_id)},
             )
-            session.merge(model(**row_data))
+            _ = session.merge(model(**row_data))
 
     def consume_approval(self, tenant_id, approval_id, now):
         """One conditional database write grants at most one caller authority."""

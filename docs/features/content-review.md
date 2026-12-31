@@ -49,7 +49,7 @@ Blocking reviewer categories that cannot complete (unavailable / incomplete) yie
 
 ## Events
 
-`aiuditor.review.rules_only.v1` carries `reason`, `review_class`, `request_id`, version fields, `outcome` (`deny` or `allow_flagged`), category identifiers in `triggered_categories`, and opaque `subject` identifiers—never prompt text.
+`aiuditor.review.rules_only.v1` carries `reason`, `review_class`, `request_id`, version fields, `outcome` (`deny` or `allow_flagged`), category identifiers in `triggered_categories`, and opaque `subject` identifiers—never prompt text. Wire validation uses the controlplane-events v0.1.13 schema vendored until the pinned dependency catches up.
 
 ## Conductor compatibility
 

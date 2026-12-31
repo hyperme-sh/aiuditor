@@ -383,6 +383,15 @@ async def apply_content_review(
             )
             if not findings and cached.status == 'decided':
                 findings = [f for f in cached.findings if f.category in triggered_categories]
+            if not findings and triggered_categories and (
+                cached.status in {'unavailable', 'refused'}
+                or (cached.status == 'decided' and not cached.findings)
+            ):
+                ai_response = AiServiceReviewResponse(
+                    request_id=cached.upstream_request_id,
+                    status='unavailable',
+                    reason='peer review finished without replayable findings',
+                )
         else:
             ai_response = AiServiceReviewResponse(
                 request_id=uuid.uuid4(),
@@ -478,7 +487,7 @@ async def apply_content_review(
         notice = _rules_only_notice(
             reason='no_qualifying_reviewer',
             review_class=review_class,
-            request_id=uuid.uuid4(),
+            request_id=leader_upstream if leader_upstream is not None else uuid.uuid4(),
             subject=subject,
             policy_version=policy_version,
             heuristic_version=heuristic_version,

@@ -206,20 +206,21 @@ async def review_async(request, store, tenant, envelope) -> ReviewVerdict:
         'verdict': verdict.model_dump(mode='json', exclude_none=True)}, sort_keys=True))
     if rules_only is not None:
         from aiuditor_service.atomic_events import publish_owned_event
+        from aiuditor_service.content_review.rules_only_event import rules_only_event_payload
         from aiuditor_service.events import REVIEW_RULES_ONLY_V1
 
-        payload = {
-            'reason': rules_only.reason,
-            'review_class': rules_only.review_class,
-            'request_id': str(rules_only.request_id),
-            'policy_version': rules_only.policy_version,
-            'heuristic_version': rules_only.heuristic_version,
-            'model_config_version': rules_only.model_config_version,
-            'outcome': rules_only.outcome,
-            'triggered_categories': list(rules_only.triggered_categories),
-            'occurred_at': datetime.now(UTC).isoformat(),
-            'subject': rules_only.subject.model_dump(mode='json'),
-        }
+        payload = rules_only_event_payload(
+            reason=rules_only.reason,
+            review_class=rules_only.review_class,
+            request_id=rules_only.request_id,
+            subject=rules_only.subject,
+            policy_version=rules_only.policy_version,
+            heuristic_version=rules_only.heuristic_version,
+            model_config_version=rules_only.model_config_version,
+            outcome=rules_only.outcome,
+            triggered_categories=list(rules_only.triggered_categories),
+            occurred_at=datetime.now(UTC),
+        )
         await publish_owned_event(request, tenant_id=tenant, event_type=REVIEW_RULES_ONLY_V1, payload=payload)
     return verdict
 

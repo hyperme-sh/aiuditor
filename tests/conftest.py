@@ -153,7 +153,7 @@ def tenant_headers(tenant_a: uuid.UUID) -> dict[str, str]:
 def _published_payloads_follow_wire_contracts(monkeypatch):
     """Validate actual application publications without enabling a live transport."""
     from api.infrastructure.messaging.tenant_event_publisher import NoOpTenantEventPublisher
-    from controlplane_events.contracts import validate_event_envelope
+    from aiuditor_service.supplemental_event_contracts import validate_event_envelope
     from controlplane_events.envelope import ControlPlaneEventEnvelope
     original = NoOpTenantEventPublisher.publish
     async def checked(self, **kwargs):

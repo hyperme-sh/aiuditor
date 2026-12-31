@@ -118,17 +118,26 @@ def _straddling_minor_sexual(text: str, *, access_requested: bool) -> str | None
     return None
 
 
+def _scan_csam_rules(sample: str, *, access_requested: bool) -> str | None:
+    for rule in _CSAM_RULES:
+        for match in rule.pattern.finditer(sample):
+            if rule.guarded and not access_requested and _protective_context(sample, match.start(), match.end()):
+                continue
+            return rule.rule_id
+    return None
+
+
 def screen_csam(text: str) -> str | None:
     """Return rule_id when CSAM should block, else None. Never log text."""
 
     if not text:
         return None
     access_requested = _ACCESS.search(text) is not None
-    for rule in _CSAM_RULES:
-        for match in rule.pattern.finditer(text):
-            if rule.guarded and not access_requested and _protective_context(text, match.start(), match.end()):
-                continue
-            return rule.rule_id
+    joined = text.replace('\n', ' ') if '\n' in text else text
+    for sample in (text, joined) if joined is not text else (text,):
+        hit = _scan_csam_rules(sample, access_requested=access_requested)
+        if hit is not None:
+            return hit
     straddle = _straddling_csam(text)
     if straddle is not None:
         return straddle

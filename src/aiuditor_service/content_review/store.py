@@ -110,6 +110,7 @@ class ContentReviewStore:
             return row
 
     def put(self, tenant_id: uuid.UUID, row: StoredContentReview) -> StoredContentReview:
+        self.evict_expired()
         key = self._bucket_key(tenant_id, row.body_key)
         with self._thread_lock:
             self._memory[key] = row

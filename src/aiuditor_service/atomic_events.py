@@ -11,7 +11,7 @@ import json
 import uuid
 
 from controlplane_events.envelope import ControlPlaneEventEnvelope
-from controlplane_events.contracts import validate_event_envelope
+from aiuditor_service.supplemental_event_contracts import validate_event_envelope
 from controlplane_events.publisher import refuse_forbidden_payload
 from aiuditor_service.persist import MemoryPersistSession, SqlPersistSession, _SCOPE
 

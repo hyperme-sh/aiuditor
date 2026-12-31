@@ -3,7 +3,7 @@ import uuid
 from datetime import UTC, datetime
 
 import pytest
-from controlplane_events.contracts import validate_event_envelope, validate_event_payload
+from aiuditor_service.supplemental_event_contracts import validate_event_envelope, validate_event_payload
 from controlplane_events.envelope import ControlPlaneEventEnvelope
 
 from aiuditor_service.events import REVIEW_RULES_ONLY_V1

@@ -27,7 +27,8 @@ class ReviewModelCaller(Protocol):
         prompt_version: str,
         deadline_at: datetime | None,
         tenant_id: uuid.UUID,
-    ) -> AiServiceReviewResponse: ...
+    ) -> AiServiceReviewResponse:
+        pass
 
 
 @dataclass
