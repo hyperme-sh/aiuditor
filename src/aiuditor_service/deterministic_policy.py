@@ -1,7 +1,6 @@
 """Deterministic tenant routing policy for ai-service decision classes."""
 from __future__ import annotations
 
-import json
 import logging
 import os
 import uuid
@@ -53,6 +52,9 @@ class DeterministicPolicyRequest(BaseModel):
             refused_id = self.refusal.model.model_id
             if any(c.model_id == refused_id for c in self.candidates):
                 raise ValueError('refused model must not appear in candidates')
+        ids = [c.model_id for c in self.candidates]
+        if len(ids) != len(set(ids)):
+            raise ValueError('Candidate model IDs must be unique')
         return self
 
 
@@ -109,9 +111,9 @@ def evaluate_deterministic_policy(store, tenant: uuid.UUID, body: DeterministicP
         connection_id=body.connection_id,
     )
     rules = policy.routing_policy if policy and policy.routing_policy else RoutingPolicy()
-    from aiuditor_service.rules import constraints
+    from aiuditor_service.rules import binding_constraints
 
-    pack_actions = constraints(tenant, purpose=body.purpose, prompt_class=body.prompt_class)
+    pack_actions = binding_constraints(tenant, purpose=body.purpose, prompt_class=body.prompt_class)
     require_local = body.subject.local_only
     policy_id = policy.id if policy else None
 
@@ -216,19 +218,13 @@ def evaluate_deterministic_policy(store, tenant: uuid.UUID, body: DeterministicP
                     )
 
     logger.info(
-        'deterministic_policy %s',
-        json.dumps(
-            {
-                'tenant_id': str(tenant),
-                'purpose': body.purpose,
-                'prompt_class': body.prompt_class,
-                'event': body.event,
-                'policy_id': str(verdict.policy_id) if verdict.policy_id else None,
-                'action': verdict.action,
-                'require_local': verdict.locality.require_local,
-            },
-            sort_keys=True,
-        ),
+        'deterministic_policy tenant=%s purpose=%s event=%s action=%s policy_id=%s require_local=%s',
+        tenant,
+        body.purpose,
+        body.event,
+        verdict.action,
+        verdict.policy_id,
+        verdict.locality.require_local,
     )
     return verdict
 
@@ -246,10 +242,17 @@ def require_ai_service_policy_reader(request: Request) -> uuid.UUID:
             raise HTTPException(403, 'Credential is not authorized for deterministic policy reads')
     if len(reader) < 32 or not request_has_internal_token(request, reader):
         raise HTTPException(401, 'ai-service policy credential required')
+    try:
+        caller_tenant = uuid.UUID(os.environ.get('AIUDITOR_AI_SERVICE_READER_TENANT_ID', ''))
+    except ValueError:
+        raise HTTPException(503, 'ai-service reader tenant is unconfigured') from None
+    caller_header = request.headers.get('X-Caller-Tenant-ID', '').strip()
+    if caller_header != str(caller_tenant):
+        raise HTTPException(403, 'ai-service caller tenant mismatch')
     header = request.headers.get('X-Tenant-ID', '').strip()
     try:
-        tenant = uuid.UUID(header)
+        subject_tenant = uuid.UUID(header)
     except ValueError:
         raise HTTPException(400, 'X-Tenant-ID must be a UUID') from None
-    request.state.tenant_id = tenant
-    return tenant
+    request.state.tenant_id = subject_tenant
+    return subject_tenant

@@ -77,6 +77,23 @@ def test_held_public_rule():
     assert verdict.action == 'hold'
 
 
+def test_binding_rules_ignore_content_review_flag_mode(monkeypatch):
+    monkeypatch.setenv('AIUDITOR_CONTENT_REVIEW_MODE', 'enabled')
+    store, tenant = policy_row()
+    body = request_for(tenant, prompt_class='destructive_action')
+    verdict = evaluate_deterministic_policy(store, tenant, body)
+    assert verdict.action == 'hold'
+
+
+def test_duplicate_candidate_ids_refused():
+    tenant = uuid.uuid4()
+    with pytest.raises(Exception):
+        request_for(
+            tenant,
+            candidates=candidates(REMOTE, REMOTE | {'provider': 'other-vendor'}),
+        )
+
+
 def test_locality_requires_local_candidates():
     store, tenant = policy_row()
     body = request_for(tenant, subject=PolicySubject(tenant_id=tenant, local_only=True))
@@ -115,15 +132,25 @@ def test_reroute_respects_external_permission():
     assert verdict.allow_external_reroute is False
 
 
+def _reader_headers(tenant, *, caller_tenant, token='s' * 32):
+    return {
+        'X-Tenant-ID': str(tenant),
+        'X-Caller-Tenant-ID': str(caller_tenant),
+        'X-Internal-Token': token,
+    }
+
+
 async def test_http_requires_reader_credential(http_client, tenant_a, monkeypatch):
+    caller = uuid.uuid4()
     monkeypatch.setenv('AIUDITOR_AI_SERVICE_READER_TOKEN', 's' * 32)
+    monkeypatch.setenv('AIUDITOR_AI_SERVICE_READER_TENANT_ID', str(caller))
     monkeypatch.setenv('AIUDITOR_CONDUCTOR_TOKEN', 'c' * 32)
     monkeypatch.setenv('AIUDITOR_CONDUCTOR_TENANT_ID', str(tenant_a))
     body = request_for(tenant_a).model_dump(mode='json')
     denied = await http_client.post(
         '/api/v1/aiuditor/deterministic-policy',
         json=body,
-        headers={'X-Tenant-ID': str(tenant_a)},
+        headers=_reader_headers(tenant_a, caller_tenant=caller, token='missing'),
     )
     assert denied.status_code == 401
     wrong = await http_client.post(
@@ -132,16 +159,24 @@ async def test_http_requires_reader_credential(http_client, tenant_a, monkeypatc
         headers={'X-Tenant-ID': str(tenant_a), 'X-Internal-Token': 'c' * 32},
     )
     assert wrong.status_code == 403
+    caller_mismatch = await http_client.post(
+        '/api/v1/aiuditor/deterministic-policy',
+        json=body,
+        headers=_reader_headers(tenant_a, caller_tenant=uuid.uuid4()),
+    )
+    assert caller_mismatch.status_code == 403
     allowed = await http_client.post(
         '/api/v1/aiuditor/deterministic-policy',
         json=body,
-        headers={'X-Tenant-ID': str(tenant_a), 'X-Internal-Token': 's' * 32},
+        headers=_reader_headers(tenant_a, caller_tenant=caller),
     )
     assert allowed.status_code == 200
 
 
 async def test_route_skips_model_calls(http_client, tenant_a, monkeypatch):
+    caller = uuid.uuid4()
     monkeypatch.setenv('AIUDITOR_AI_SERVICE_READER_TOKEN', 's' * 32)
+    monkeypatch.setenv('AIUDITOR_AI_SERVICE_READER_TENANT_ID', str(caller))
     monkeypatch.setenv('AIUDITOR_CONTENT_REVIEW_MODE', 'enabled')
     monkeypatch.setenv('AI_SERVICE_URL', 'http://ai-service.test')
     monkeypatch.setenv('AIUDITOR_AI_SERVICE_TOKEN', 't' * 32)
@@ -155,7 +190,7 @@ async def test_route_skips_model_calls(http_client, tenant_a, monkeypatch):
     response = await http_client.post(
         '/api/v1/aiuditor/deterministic-policy',
         json=body,
-        headers={'X-Tenant-ID': str(tenant), 'X-Internal-Token': 's' * 32},
+        headers=_reader_headers(tenant, caller_tenant=caller),
     )
     assert response.status_code == 200
     called.assert_not_called()

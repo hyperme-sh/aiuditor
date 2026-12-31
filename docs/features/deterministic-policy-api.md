@@ -15,8 +15,14 @@ Conductor continues to use `POST /api/v1/aiuditor/review` with its dedicated cre
 | Setting | Meaning |
 | --- | --- |
 | `AIUDITOR_AI_SERVICE_READER_TOKEN` | `X-Internal-Token` for ai-service only (minimum 32 ASCII characters). Do not reuse `AIUDITOR_CONDUCTOR_TOKEN`, `AIUDITOR_AI_SERVICE_TOKEN` (AIuditor→ai-service), or `AIUDITOR_INTERNAL_TOKEN`. |
+| `AIUDITOR_AI_SERVICE_READER_TENANT_ID` | Platform tenant bound to the reader credential (ai-service caller identity). |
 
-`X-Tenant-ID` must match `subject.tenant_id`. Deploy the token through FyberLabs/infra before enabling decision classes ([infra R57](https://github.com/FyberLabs/infra/blob/main/AGENTS.md#r57-cross-repo-pr-ordering-and-feature-to-pr-shapes)).
+Headers:
+
+- `X-Caller-Tenant-ID` must equal `AIUDITOR_AI_SERVICE_READER_TENANT_ID`.
+- `X-Tenant-ID` and `subject.tenant_id` name the tenant whose policy is evaluated.
+
+Deploy the token and tenant binding through FyberLabs/infra before enabling decision classes ([infra R57](https://github.com/FyberLabs/infra/blob/main/AGENTS.md#r57-cross-repo-pr-ordering-and-feature-to-pr-shapes)).
 
 ## Request
 
