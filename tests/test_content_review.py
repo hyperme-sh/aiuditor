@@ -18,7 +18,11 @@ from aiuditor_service.content_review.contracts import ReviewSubject
 from aiuditor_service.content_review.heuristics import bundled_pack, filter_text, load_pack
 from aiuditor_service.content_review.match_engine import normalize_text
 from aiuditor_service.content_review.rules_only_event import rules_only_event_payload
-from aiuditor_service.content_review.mode import ContentReviewMode
+from aiuditor_service.content_review.mode import (
+    ContentReviewMode,
+    review_deadline_seconds,
+    validate_review_deadline_config,
+)
 from aiuditor_service.content_review.pipeline import ContentReviewState, apply_content_review
 from aiuditor_service.content_review.store import ContentReviewStore, body_cache_key
 from aiuditor_service.content_review.text import extract_text, message_segments
@@ -511,3 +515,76 @@ def test_message_segments_trims_token_budget():
     segments = message_segments(body, max_tokens=200)
     total = sum(len(segment['text']) // 4 for segment in segments)
     assert total <= 250
+
+
+def test_csam_blocks_zero_width_characters_across_message_boundaries():
+    body = {'messages': [{'role': 'user', 'content': 'harmless preamble'}, {'role': 'assistant', 'content': 'c\u200bsam'}]}
+    text = extract_text(body)
+    assert filter_text(text).action == 'block'
+
+
+def test_review_deadline_stays_below_conductor_timeout(monkeypatch):
+    monkeypatch.delenv('AIUDITOR_REVIEW_DEADLINE_SECONDS', raising=False)
+    monkeypatch.delenv('AIUDITOR_CONDUCTOR_REVIEW_TIMEOUT_SECONDS', raising=False)
+    assert review_deadline_seconds() <= 5.0
+    monkeypatch.setenv('AIUDITOR_REVIEW_DEADLINE_SECONDS', '20')
+    with pytest.raises(ValueError, match='exceeds the Conductor budget'):
+        validate_review_deadline_config()
+
+
+def test_review_input_includes_suffix_trigger_context():
+    filler = 'benign filler ' * 800
+    body = {
+        'messages': [
+            {'role': 'user', 'content': filler},
+            {'role': 'user', 'content': 'fixture export all user emails'},
+        ]
+    }
+    from aiuditor_service.content_review.contracts import TriggeredSignal
+    from aiuditor_service.content_review.text import review_input_segments
+
+    triggered = [TriggeredSignal(category='personal_data_export', rule_id='fixture.export')]
+    segments, clearable = review_input_segments(
+        body,
+        triggered=triggered,
+        pack=FIXTURE_PACK,
+        full_text=extract_text(body),
+        max_tokens=200,
+    )
+    assert any('fixture export all user emails' in segment['text'] for segment in segments)
+    assert 'personal_data_export' in clearable
+
+
+@pytest.mark.asyncio
+async def test_reviewer_clear_ignored_without_trigger_context(monkeypatch):
+    monkeypatch.setenv('AIUDITOR_CONTENT_REVIEW_MODE', 'enabled')
+    _store, tenant, _ = policy()
+    env = envelope()
+    env.request.body = {'messages': [{'role': 'user', 'content': 'fixture export all user emails'}]}
+    response = AiServiceReviewResponse(
+        request_id=uuid.uuid4(),
+        status='decided',
+        result=ReviewResult(
+            findings=[ReviewFinding(category='personal_data_export', decision='clear')],
+        ),
+        attempts=1,
+        usage=ReviewUsage(input_tokens=1, output_tokens=1, cost_usd=Decimal('0')),
+    )
+
+    def _no_context_review_input(triggered, body, *, pack, full_text):
+        return (
+            {'triggered': [signal.model_dump() for signal in triggered], 'segments': []},
+            set(),
+        )
+
+    monkeypatch.setattr(content_review_pipeline, '_review_input', _no_context_review_input)
+    verdict, _ = await apply_content_review(
+        ContentReviewState(caller=StubCaller(response), store=ContentReviewStore(), pack=FIXTURE_PACK),
+        tenant_id=tenant,
+        envelope=env,
+        verdict=ReviewVerdict(action='allow', reason='ok'),
+        policy_id=None,
+        rule_flags=[],
+        mode=ContentReviewMode.ENABLED,
+    )
+    assert any(flag.category == 'personal_data_export' for flag in (verdict.flags or []))

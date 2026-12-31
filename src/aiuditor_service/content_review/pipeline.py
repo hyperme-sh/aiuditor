@@ -37,7 +37,7 @@ from aiuditor_service.content_review.mode import (
     review_deadline_seconds,
 )
 from aiuditor_service.content_review.store import ContentReviewStore, body_cache_key
-from aiuditor_service.content_review.text import extract_text, message_segments
+from aiuditor_service.content_review.text import extract_text, review_input_segments
 from aiuditor_service.routing_contracts import ReviewEnvelope, ReviewFlag, ReviewVerdict
 
 logger = logging.getLogger(__name__)
@@ -151,11 +151,26 @@ def merge_flags(*groups: list[ReviewFlag] | None) -> list[ReviewFlag]:
     return merged
 
 
-def _review_input(triggered: list[TriggeredSignal], body: dict) -> dict:
-    return {
-        'triggered': [signal.model_dump() for signal in triggered],
-        'segments': message_segments(body),
-    }
+def _review_input(
+    triggered: list[TriggeredSignal],
+    body: dict,
+    *,
+    pack: HeuristicPack,
+    full_text: str,
+) -> tuple[dict, set[str]]:
+    segments, clearable_categories = review_input_segments(
+        body,
+        triggered=triggered,
+        pack=pack,
+        full_text=full_text,
+    )
+    return (
+        {
+            'triggered': [signal.model_dump() for signal in triggered],
+            'segments': segments,
+        },
+        clearable_categories,
+    )
 
 
 def _categories_from_findings(findings: list[ReviewFinding], decision: str) -> set[str]:
@@ -360,6 +375,7 @@ async def apply_content_review(
     triggered_categories = {signal.category for signal in heuristic.triggered}
     findings: list[ReviewFinding] = []
     ai_response: AiServiceReviewResponse | None = None
+    reviewer_clearable: set[str] | None = None
 
     cached, leader_upstream, peer_event = await state.store.begin_upstream(tenant_id, body_key)
     if cached is not None:
@@ -401,12 +417,18 @@ async def apply_content_review(
     elif state.caller is not None and leader_upstream is not None:
         leader_upstream_id = leader_upstream
         deadline = datetime.now(UTC) + timedelta(seconds=deadline_secs)
+        review_input, reviewer_clearable = _review_input(
+            heuristic.triggered,
+            envelope.request.body,
+            pack=state.pack,
+            full_text=text,
+        )
         try:
             ai_response = await state.caller.review(
                 request_id=leader_upstream_id,
                 review_class=review_class,
                 subject=subject,
-                review_input=_review_input(heuristic.triggered, envelope.request.body),
+                review_input=review_input,
                 prompt_version=prompt_version,
                 deadline_at=deadline,
                 tenant_id=tenant_id,
@@ -498,6 +520,8 @@ async def apply_content_review(
         return rules_verdict, notice
 
     cleared = _categories_from_findings(findings, 'clear')
+    if reviewer_clearable is not None:
+        cleared &= reviewer_clearable
     combined_rule_flags = [flag for flag in combined_rule_flags if flag.category not in cleared]
     if assessed.flags:
         assessed.flags = [flag for flag in assessed.flags if flag.category not in cleared]

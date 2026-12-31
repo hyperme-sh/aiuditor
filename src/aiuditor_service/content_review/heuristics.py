@@ -14,7 +14,12 @@ from aiuditor_service.content_review.gateway_csam import (
     protective_context,
     screen_csam,
 )
-from aiuditor_service.content_review.match_engine import match_node, match_span, normalize_text
+from aiuditor_service.content_review.match_engine import (
+    match_node,
+    match_span,
+    normalize_text,
+    normalize_text_preserve_lines,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -105,7 +110,7 @@ def evaluate_pack(pack: HeuristicPack, text: str, *, filter_failed: bool = False
             filter_failed=filter_failed,
         )
 
-    csam_rule = screen_csam(text if '\n' in text else blob)
+    csam_rule = screen_csam(normalize_text_preserve_lines(text))
     if csam_rule is not None:
         return HeuristicOutcome(
             action='block',

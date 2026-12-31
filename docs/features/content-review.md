@@ -53,4 +53,4 @@ Blocking reviewer categories that cannot complete (unavailable / incomplete) yie
 
 ## Conductor compatibility
 
-Production Conductor decodes verdicts with `DisallowUnknownFields` and uses a five-second timeout. With content review **off**, responses omit `flags`. With **enabled**, Conductor #156 must accept `flags` before rollout. Routing semantics (`allow`, `deny`, `reroute`, `route`) are unchanged when Conductor ignores unknown fields.
+Production Conductor decodes verdicts with `DisallowUnknownFields` and uses a synchronous review budget (six seconds by default). AIuditor caps `AIUDITOR_REVIEW_DEADLINE_SECONDS` below that budget minus one second for verdict serialization; startup rejects larger values. With content review **off**, responses omit `flags`. With **enabled**, Conductor #156 must accept `flags` before rollout. Routing semantics (`allow`, `deny`, `reroute`, `route`) are unchanged when Conductor ignores unknown fields.

@@ -2,7 +2,11 @@
 from __future__ import annotations
 
 import re
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from aiuditor_service.content_review.contracts import TriggeredSignal
+    from aiuditor_service.content_review.heuristics import HeuristicPack
 
 _WHITESPACE = re.compile(r'\s+')
 _STRUCTURAL_KEYS = frozenset({'role', 'type', 'id', 'tool_call_id', 'model', 'lease_id'})
@@ -105,3 +109,48 @@ def message_segments(body: dict[str, Any], *, max_tokens: int = _DEFAULT_SEGMENT
         trimmed.append(segment)
         budget -= cost
     return trimmed
+
+
+def _segment_covered(covered: str, excerpt: str) -> bool:
+    from aiuditor_service.content_review.match_engine import normalize_text
+
+    needle = normalize_text(excerpt)
+    if not needle:
+        return True
+    return needle in normalize_text(covered)
+
+
+def review_input_segments(
+    body: dict[str, Any],
+    *,
+    triggered: list[TriggeredSignal],
+    pack: HeuristicPack,
+    full_text: str,
+    max_tokens: int = _DEFAULT_SEGMENT_BUDGET,
+) -> tuple[list[dict[str, str]], set[str]]:
+    """Bounded reviewer segments plus categories the reviewer saw enough context to clear."""
+
+    from aiuditor_service.content_review.match_engine import match_span, normalize_text
+
+    segments = list(message_segments(body, max_tokens=max_tokens))
+    covered = '\n'.join(segment['text'] for segment in segments)
+    blob = normalize_text(full_text)
+    rules = {rule.id: rule for rule in pack.rules}
+    clearable: set[str] = set()
+    for signal in triggered:
+        rule = rules.get(signal.rule_id)
+        if rule is None:
+            excerpt = full_text[-512:] if signal.category == 'csam' else ''
+        else:
+            span = match_span(rule.match, blob)
+            excerpt = blob[span[0] : span[1]] if span is not None else ''
+        if _segment_covered(covered, excerpt):
+            clearable.add(signal.category)
+            continue
+        context = (excerpt or full_text[-512:]).strip()
+        if not context:
+            continue
+        segments.append({'role': 'heuristic', 'text': context[:512]})
+        covered = f'{covered}\n{context[:512]}'
+        clearable.add(signal.category)
+    return segments, clearable

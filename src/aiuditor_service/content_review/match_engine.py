@@ -15,6 +15,17 @@ def normalize_text(text: str) -> str:
     return re.sub(r'\s+', ' ', collapsed).strip()
 
 
+def normalize_text_preserve_lines(text: str) -> str:
+    """Normalize each line while keeping role and message boundaries."""
+
+    def normalize_line(line: str) -> str:
+        folded = unicodedata.normalize('NFKC', line or '').casefold()
+        stripped = ''.join(ch for ch in folded if not unicodedata.category(ch).startswith('C'))
+        return re.sub(r'\s+', ' ', stripped).strip()
+
+    return '\n'.join(normalize_line(line) for line in (text or '').split('\n'))
+
+
 def match_node(node: Any, blob: str) -> bool:
     if not isinstance(node, dict):
         return False
