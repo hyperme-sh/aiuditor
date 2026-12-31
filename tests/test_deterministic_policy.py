@@ -1,0 +1,161 @@
+import uuid
+from unittest.mock import AsyncMock
+
+import pytest
+
+from aiuditor_service.domain.models import ApprovalPolicyCreate
+from aiuditor_service.deterministic_policy import (
+    DeterministicPolicyRequest,
+    PolicySubject,
+    evaluate_deterministic_policy,
+)
+from aiuditor_service.policies import put_policy
+from aiuditor_service.routing_contracts import Candidate
+from aiuditor_service.store import PolicyStore
+
+LOCAL = dict(tier='cheap', model_id='local-small', provider='local-engine', locality='local')
+REMOTE = dict(tier='frontier', model_id='remote-large', provider='vendor', locality='remote')
+MESH = dict(tier='mesh', model_id='mesh-model', provider='hypermesh', locality='remote')
+
+
+def candidates(*items):
+    return [Candidate.model_validate(item) for item in items]
+
+
+def policy_row(*, disposition='allow', rules=None):
+    store, tenant = PolicyStore(), uuid.uuid4()
+    put_policy(
+        store,
+        tenant,
+        ApprovalPolicyCreate(
+            purpose='renter',
+            prompt_class='parse',
+            disposition=disposition,
+            routing_policy=rules,
+        ),
+    )
+    return store, tenant
+
+
+def request_for(tenant, **overrides):
+    base = dict(
+        purpose='renter',
+        prompt_class='parse',
+        subject=PolicySubject(tenant_id=tenant, local_only=False),
+        candidates=candidates(REMOTE, LOCAL, MESH),
+    )
+    base.update(overrides)
+    return DeterministicPolicyRequest.model_validate(base)
+
+
+def test_allowed_request_returns_permitted_models():
+    store, tenant = policy_row(rules={'route': {'deny_models': [{'provider': 'vendor'}]}})
+    body = request_for(tenant)
+    verdict = evaluate_deterministic_policy(store, tenant, body)
+    assert verdict.action == 'allow'
+    assert 'local-small' in verdict.permitted_models
+    assert 'remote-large' not in verdict.permitted_models
+
+
+def test_denied_without_allow_policy():
+    store, tenant = PolicyStore(), uuid.uuid4()
+    body = request_for(tenant)
+    verdict = evaluate_deterministic_policy(store, tenant, body)
+    assert verdict.action == 'deny'
+
+
+def test_held_policy_disposition():
+    store, tenant = policy_row(disposition='hold')
+    verdict = evaluate_deterministic_policy(store, tenant, request_for(tenant))
+    assert verdict.action == 'hold'
+
+
+def test_held_public_rule():
+    store, tenant = policy_row()
+    body = request_for(tenant, prompt_class='destructive_action')
+    verdict = evaluate_deterministic_policy(store, tenant, body)
+    assert verdict.action == 'hold'
+
+
+def test_locality_requires_local_candidates():
+    store, tenant = policy_row()
+    body = request_for(tenant, subject=PolicySubject(tenant_id=tenant, local_only=True))
+    verdict = evaluate_deterministic_policy(store, tenant, body)
+    assert verdict.locality.require_local is True
+    assert verdict.action == 'allow'
+    assert verdict.permitted_models == ['local-small']
+    assert 'remote-large' not in verdict.permitted_models
+
+
+def test_tenant_separation():
+    store, tenant = policy_row()
+    other = uuid.uuid4()
+    body = request_for(tenant)
+    with pytest.raises(Exception) as error:
+        evaluate_deterministic_policy(store, other, body)
+    assert error.value.status_code == 403
+
+
+def test_reroute_respects_external_permission():
+    store, tenant = policy_row()
+    refused = Candidate.model_validate(REMOTE)
+    body = DeterministicPolicyRequest.model_validate(
+        dict(
+            purpose='renter',
+            prompt_class='parse',
+            subject=PolicySubject(tenant_id=tenant, local_only=False),
+            event='upstream_refusal',
+            candidates=candidates(LOCAL, MESH),
+            refusal={'model': refused, 'reason': 'blocked'},
+        )
+    )
+    verdict = evaluate_deterministic_policy(store, tenant, body)
+    assert verdict.action == 'reroute'
+    assert verdict.permitted_models == ['local-small', 'mesh-model']
+    assert verdict.allow_external_reroute is False
+
+
+async def test_http_requires_reader_credential(http_client, tenant_a, monkeypatch):
+    monkeypatch.setenv('AIUDITOR_AI_SERVICE_READER_TOKEN', 's' * 32)
+    monkeypatch.setenv('AIUDITOR_CONDUCTOR_TOKEN', 'c' * 32)
+    monkeypatch.setenv('AIUDITOR_CONDUCTOR_TENANT_ID', str(tenant_a))
+    body = request_for(tenant_a).model_dump(mode='json')
+    denied = await http_client.post(
+        '/api/v1/aiuditor/deterministic-policy',
+        json=body,
+        headers={'X-Tenant-ID': str(tenant_a)},
+    )
+    assert denied.status_code == 401
+    wrong = await http_client.post(
+        '/api/v1/aiuditor/deterministic-policy',
+        json=body,
+        headers={'X-Tenant-ID': str(tenant_a), 'X-Internal-Token': 'c' * 32},
+    )
+    assert wrong.status_code == 403
+    allowed = await http_client.post(
+        '/api/v1/aiuditor/deterministic-policy',
+        json=body,
+        headers={'X-Tenant-ID': str(tenant_a), 'X-Internal-Token': 's' * 32},
+    )
+    assert allowed.status_code == 200
+
+
+async def test_route_skips_model_calls(http_client, tenant_a, monkeypatch):
+    monkeypatch.setenv('AIUDITOR_AI_SERVICE_READER_TOKEN', 's' * 32)
+    monkeypatch.setenv('AIUDITOR_CONTENT_REVIEW_MODE', 'enabled')
+    monkeypatch.setenv('AI_SERVICE_URL', 'http://ai-service.test')
+    monkeypatch.setenv('AIUDITOR_AI_SERVICE_TOKEN', 't' * 32)
+    called = AsyncMock()
+    monkeypatch.setattr(
+        'aiuditor_service.content_review.ai_service.AiServiceReviewClient.review',
+        called,
+    )
+    store, tenant = policy_row()
+    body = request_for(tenant).model_dump(mode='json')
+    response = await http_client.post(
+        '/api/v1/aiuditor/deterministic-policy',
+        json=body,
+        headers={'X-Tenant-ID': str(tenant), 'X-Internal-Token': 's' * 32},
+    )
+    assert response.status_code == 200
+    called.assert_not_called()

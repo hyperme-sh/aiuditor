@@ -1494,6 +1494,12 @@ async def evaluate_contract_route(
     return _violations(request).list_for(tenant_id, contract_id=contract_id)
 
 
+from aiuditor_service.deterministic_policy import (
+    DeterministicPolicyRequest,
+    DeterministicPolicyVerdict,
+    evaluate_deterministic_policy,
+    require_ai_service_policy_reader,
+)
 from aiuditor_service.routing_contracts import ReviewEnvelope, ReviewVerdict
 from aiuditor_service.routing_review import review_async, require_reviewer
 
@@ -1502,3 +1508,16 @@ from aiuditor_service.routing_review import review_async, require_reviewer
 async def review_conductor(request: Request, body: ReviewEnvelope) -> ReviewVerdict:
     tenant = require_reviewer(request)
     return await review_async(request, _policies(request), tenant, body)
+
+
+@router.post(
+    '/deterministic-policy',
+    response_model=DeterministicPolicyVerdict,
+    response_model_exclude_none=True,
+)
+async def read_deterministic_policy(
+    request: Request,
+    body: DeterministicPolicyRequest,
+) -> DeterministicPolicyVerdict:
+    tenant = require_ai_service_policy_reader(request)
+    return evaluate_deterministic_policy(_policies(request), tenant, body)
