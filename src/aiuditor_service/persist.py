@@ -313,7 +313,9 @@ class PersistSession(Protocol):
 
     def load_rows(self, table: str, tenant_id: uuid.UUID) -> dict[str, dict[str, Any]]: ...
 
-    def get_content_review(self, tenant_id: uuid.UUID, cache_key: str) -> dict[str, Any] | None: ...
+    def get_content_review(self, tenant_id: uuid.UUID, cache_key: str) -> dict[str, Any] | None:
+        """Return cached content review metadata for ``cache_key``, or ``None`` if missing."""
+        raise NotImplementedError
 
     def upsert_content_review(
         self,
@@ -322,7 +324,9 @@ class PersistSession(Protocol):
         request_id: uuid.UUID,
         expires_at: object,
         record: dict[str, Any],
-    ) -> None: ...
+    ) -> None:
+        """Store or replace cached content review metadata for ``cache_key``."""
+        raise NotImplementedError
 
     def replace_parent_snapshot(self, tenant_id, parent_id, exported_at, snapshot_sha256, rows): ...
 
@@ -396,12 +400,21 @@ class MemoryPersistSession:
         expires_at: object,
         record: dict[str, Any],
     ) -> None:
+        from datetime import UTC, datetime
+
         self.purge_expired_content_reviews(tenant_id)
+        expiry = expires_at
+        if not isinstance(expiry, datetime):
+            expiry = datetime.fromisoformat(str(expiry).replace('Z', '+00:00'))
+        if expiry.tzinfo is None:
+            expiry = expiry.replace(tzinfo=UTC)
+        payload = dict(record)
+        payload.pop('expires_at', None)
         with self._parent_lock:
             self._content_reviews[(str(tenant_id), cache_key)] = {
+                **payload,
                 'request_id': str(request_id),
-                'expires_at': expires_at,
-                **record,
+                'expires_at': expiry,
             }
 
     def consume_approval(self, tenant_id, approval_id, now):

@@ -370,7 +370,7 @@ async def apply_content_review(
 
     subject = ReviewSubject(
         tenant_id=tenant_id,
-        lease_id=envelope.connection_id,
+        lease_id=envelope.lease_id,
         user_id=user_id,
         local_only=locality == 'local',
     )

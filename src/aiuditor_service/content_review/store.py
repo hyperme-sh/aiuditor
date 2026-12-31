@@ -91,7 +91,9 @@ class ContentReviewStore:
         purger = getattr(self.persist, 'purge_expired_content_reviews', None)
         if purger is not None:
             purger(tenant_id)
-        saver(tenant_id, row.body_key, row.upstream_request_id, row.expires_at, row.model_dump(mode='json'))
+        payload = row.model_dump(mode='json')
+        payload.pop('expires_at', None)
+        saver(tenant_id, row.body_key, row.upstream_request_id, row.expires_at, payload)
 
     def evict_expired(self, *, now: datetime | None = None) -> None:
         stamp = now or datetime.now(UTC)

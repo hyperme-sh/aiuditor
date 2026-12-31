@@ -62,6 +62,43 @@ def test_upsert_content_review_reuses_request_session(monkeypatch):
         reset_db_session(token)
 
 
+def test_memory_cache_keeps_datetime_expiry_across_writes():
+    from aiuditor_service.content_review.contracts import AiServiceReviewResponse, ReviewFinding, ReviewResult
+    from aiuditor_service.content_review.store import ContentReviewStore
+    from aiuditor_service.persist import MemoryPersistSession
+
+    persist = MemoryPersistSession()
+    store = ContentReviewStore(persist=persist)
+    tenant = uuid.uuid4()
+    body_key = 'cache-body-key'
+    request_id = uuid.uuid4()
+    upstream = uuid.uuid4()
+    response = lambda: AiServiceReviewResponse(
+        request_id=request_id,
+        status='decided',
+        result=ReviewResult(findings=[ReviewFinding(category='personal_data_export', decision='flag')]),
+        attempts=1,
+    )
+
+    for _ in range(2):
+        store.store_model_response(
+            tenant_id=tenant,
+            body_key=body_key,
+            upstream_request_id=upstream,
+            response=response(),
+            policy_version='policy:none',
+            heuristic_version='heuristics:1',
+            prompt_version='content-review-prompt-v1',
+            model_config_version='unset',
+        )
+
+    row = store.read(tenant, body_key)
+    assert row is not None
+    assert isinstance(row.expires_at, datetime)
+    cached = persist.get_content_review(tenant, body_key)
+    assert isinstance(cached['expires_at'], datetime)
+
+
 def test_memory_persist_purges_expired_content_reviews():
     from aiuditor_service.persist import MemoryPersistSession
 

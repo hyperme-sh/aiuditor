@@ -120,6 +120,46 @@ def _segment_covered(covered: str, excerpt: str) -> bool:
     return needle in normalize_text(covered)
 
 
+_DEFAULT_MATCH_CONTEXT_RADIUS = 256
+_TRIGGER_CONTEXT_TOKEN_RESERVE = 128
+
+
+def _match_context_window(blob: str, span: tuple[int, int], *, radius: int = _DEFAULT_MATCH_CONTEXT_RADIUS) -> str:
+    start, end = span
+    return blob[max(0, start - radius) : min(len(blob), end + radius)].strip()
+
+
+def _trim_context_window(
+    window: str,
+    blob: str,
+    span: tuple[int, int],
+    limit: int,
+    *,
+    radius: int = _DEFAULT_MATCH_CONTEXT_RADIUS,
+) -> str:
+    if limit <= 0:
+        return ''
+    if len(window) <= limit:
+        return window
+    win_start = max(0, span[0] - radius)
+    match_offset = span[0] - win_start
+    start = max(0, min(len(window) - limit, match_offset - limit // 2))
+    return window[start : start + limit]
+
+
+def _snippet_includes_surrounding_context(blob: str, span: tuple[int, int], snippet: str) -> bool:
+    from aiuditor_service.content_review.match_engine import normalize_text
+
+    match_text = normalize_text(blob[span[0] : span[1]])
+    norm_snippet = normalize_text(snippet)
+    if not match_text or norm_snippet == match_text:
+        return False
+    full_window = normalize_text(_match_context_window(blob, span))
+    if full_window == match_text:
+        return False
+    return match_text in norm_snippet and len(norm_snippet) > len(match_text)
+
+
 def review_input_segments(
     body: dict[str, Any],
     *,
@@ -132,25 +172,47 @@ def review_input_segments(
 
     from aiuditor_service.content_review.match_engine import match_span, normalize_text
 
-    segments = list(message_segments(body, max_tokens=max_tokens))
+    reserve = (
+        min(_TRIGGER_CONTEXT_TOKEN_RESERVE, max(1, max_tokens // 2))
+        if triggered
+        else 0
+    )
+    segment_budget = max(1, max_tokens - reserve) if triggered else max_tokens
+    segments = list(message_segments(body, max_tokens=segment_budget))
     covered = '\n'.join(segment['text'] for segment in segments)
+    used_tokens = sum(_estimate_tokens(segment['text']) for segment in segments)
+    remaining_tokens = max(0, max_tokens - used_tokens)
     blob = normalize_text(full_text)
     rules = {rule.id: rule for rule in pack.rules}
     clearable: set[str] = set()
     for signal in triggered:
         rule = rules.get(signal.rule_id)
+        span: tuple[int, int] | None = None
         if rule is None:
             excerpt = full_text[-512:] if signal.category == 'csam' else ''
+            context = excerpt
         else:
             span = match_span(rule.match, blob)
-            excerpt = blob[span[0] : span[1]] if span is not None else ''
-        if _segment_covered(covered, excerpt):
+            if span is None:
+                context = ''
+            else:
+                excerpt = blob[span[0] : span[1]]
+                context = _match_context_window(blob, span)
+        if context and _segment_covered(covered, context):
             clearable.add(signal.category)
             continue
-        context = (excerpt or full_text[-512:]).strip()
         if not context:
             continue
-        segments.append({'role': 'heuristic', 'text': context[:512]})
-        covered = f'{covered}\n{context[:512]}'
-        clearable.add(signal.category)
+        limit = min(512, remaining_tokens * 4) if remaining_tokens else 0
+        if limit <= 0:
+            continue
+        if span is not None and len(context) > limit:
+            context = _trim_context_window(context, blob, span, limit)
+        elif len(context) > limit:
+            context = context[-limit:]
+        segments.append({'role': 'heuristic', 'text': context})
+        covered = f'{covered}\n{context}'
+        remaining_tokens = max(0, remaining_tokens - _estimate_tokens(context))
+        if span is None or _snippet_includes_surrounding_context(blob, span, context):
+            clearable.add(signal.category)
     return segments, clearable

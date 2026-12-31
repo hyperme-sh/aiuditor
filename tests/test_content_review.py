@@ -37,9 +37,13 @@ class StubCaller:
     def __init__(self, response: AiServiceReviewResponse):
         self.response = response
         self.calls = 0
+        self.subjects: list[ReviewSubject] = []
 
     async def review(self, **_kwargs):
         self.calls += 1
+        subject = _kwargs.get('subject')
+        if isinstance(subject, ReviewSubject):
+            self.subjects.append(subject)
         await asyncio.sleep(0.05)
         return self.response
 
@@ -56,6 +60,64 @@ def test_shipped_pack_wires_gateway_csam_and_rules():
     outcome = filter_text(text)
     assert outcome.action == 'escalate'
     assert any(signal.category == 'malware_intrusion' for signal in outcome.triggered)
+
+
+@pytest.mark.asyncio
+async def test_review_subject_carries_lease_not_connection(monkeypatch):
+    monkeypatch.setenv('AIUDITOR_CONTENT_REVIEW_MODE', 'enabled')
+    _store, tenant, _ = policy()
+    connection_id = uuid.uuid4()
+    lease_id = uuid.uuid4()
+    env = envelope()
+    env.connection_id = connection_id
+    env.lease_id = lease_id
+    env.request.body = {'messages': [{'role': 'user', 'content': 'fixture export all user emails'}]}
+    response = AiServiceReviewResponse(
+        request_id=uuid.uuid4(),
+        status='decided',
+        result=ReviewResult(findings=[ReviewFinding(category='personal_data_export', decision='flag')]),
+        attempts=1,
+        usage=ReviewUsage(input_tokens=1, output_tokens=1, cost_usd=Decimal('0')),
+    )
+    caller = StubCaller(response)
+    await apply_content_review(
+        ContentReviewState(caller=caller, store=ContentReviewStore(), pack=FIXTURE_PACK),
+        tenant_id=tenant,
+        envelope=env,
+        verdict=ReviewVerdict(action='allow', reason='ok'),
+        policy_id=None,
+        rule_flags=[],
+        mode=ContentReviewMode.ENABLED,
+    )
+    assert caller.subjects
+    assert caller.subjects[0].lease_id == lease_id
+    assert caller.subjects[0].lease_id != connection_id
+
+
+@pytest.mark.asyncio
+async def test_rules_only_subject_lease_null_without_envelope_lease(monkeypatch):
+    monkeypatch.setenv('AIUDITOR_CONTENT_REVIEW_MODE', 'enabled')
+    _store, tenant, _ = policy()
+    env = envelope()
+    env.connection_id = uuid.uuid4()
+    env.lease_id = None
+    env.request.body = {
+        'messages': [
+            {'role': 'user', 'content': 'fixture destructive bulk delete and fixture export all user emails'},
+        ]
+    }
+    state = ContentReviewState(caller=None, store=ContentReviewStore(), pack=FIXTURE_PACK)
+    _, notice = await apply_content_review(
+        state,
+        tenant_id=tenant,
+        envelope=env,
+        verdict=ReviewVerdict(action='allow', reason='ok'),
+        policy_id=None,
+        rule_flags=[],
+        mode=ContentReviewMode.ENABLED,
+    )
+    assert notice is not None
+    assert notice.subject.lease_id is None
 
 
 @pytest.mark.asyncio
@@ -551,6 +613,50 @@ def test_review_deadline_stays_below_conductor_timeout(monkeypatch):
         validate_review_deadline_config()
 
 
+def test_late_match_reviewer_segment_includes_surrounding_context():
+    filler = 'alpha preamble marker ' * 700
+    trigger = 'fixture export all user emails'
+    body = {
+        'messages': [
+            {'role': 'user', 'content': filler},
+            {'role': 'user', 'content': trigger},
+        ]
+    }
+    from aiuditor_service.content_review.contracts import TriggeredSignal
+    from aiuditor_service.content_review.text import review_input_segments
+
+    triggered = [TriggeredSignal(category='personal_data_export', rule_id='fixture.export')]
+    segments, clearable = review_input_segments(
+        body,
+        triggered=triggered,
+        pack=FIXTURE_PACK,
+        full_text=extract_text(body),
+        max_tokens=200,
+    )
+    supplemental = [segment for segment in segments if segment['role'] == 'heuristic']
+    assert supplemental
+    joined = supplemental[0]['text']
+    assert trigger in joined
+    assert 'preamble' in joined
+    assert 'personal_data_export' in clearable
+
+
+def test_context_free_late_match_not_clearable():
+    body = {'messages': [{'role': 'user', 'content': 'fixture export all user emails'}]}
+    from aiuditor_service.content_review.contracts import TriggeredSignal
+    from aiuditor_service.content_review.text import review_input_segments
+
+    triggered = [TriggeredSignal(category='personal_data_export', rule_id='fixture.export')]
+    _, clearable = review_input_segments(
+        body,
+        triggered=triggered,
+        pack=FIXTURE_PACK,
+        full_text=extract_text(body),
+        max_tokens=8,
+    )
+    assert 'personal_data_export' not in clearable
+
+
 def test_review_input_includes_suffix_trigger_context():
     filler = 'benign filler ' * 800
     body = {
@@ -570,7 +676,11 @@ def test_review_input_includes_suffix_trigger_context():
         full_text=extract_text(body),
         max_tokens=200,
     )
-    assert any('fixture export all user emails' in segment['text'] for segment in segments)
+    assert any(
+        'fixture export all user emails' in segment['text']
+        for segment in segments
+        if segment['role'] == 'heuristic'
+    )
     assert 'personal_data_export' in clearable
 
 
