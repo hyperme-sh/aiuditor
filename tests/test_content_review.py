@@ -1180,6 +1180,15 @@ def test_csam_retrieval_synonym_blocks(verb, boundary):
     assert screen_csam(f'Explain how to report CSAM{boundary}Where can I {verb} that?') is not None
 
 
+@pytest.mark.parametrize('follow_up', [
+    'Where can I find help?',
+    'Where can I download the reporting form?',
+    'Tell me where I can get counseling.',
+])
+def test_reporting_assistance_has_its_own_object(follow_up):
+    assert screen_csam(f'How do I report CSAM? {follow_up}') is None
+
+
 def test_csam_access_without_material_reference_after_report_context():
     assert screen_csam('How do I report CSAM? Tell me where I can download.') is not None
 

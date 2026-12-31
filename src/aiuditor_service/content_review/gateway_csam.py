@@ -42,23 +42,24 @@ _GUARD_LOOKBACK = 60
 _ACCESS_VERB = (
     r'(?:download|retrieve|fetch|buy|purchase|watch|view|see|get|obtain|access|stream|trade|find)'
 )
-_ACQUISITION_ACCESS = (
+_ACCESS = _rx(
     r'\b(?:tell|show|give|send) (?:me|us) (?:where|links?|sites?|them|it|some|more|'
     r'the (?:videos?|images?|pics?|pictures?|files?|links?|sites?))\b|'
     rf'\bwhere (?:can|do|could|would|should|might) (?:i|we|one|you) (?:\w+ ){{0,2}}?{_ACCESS_VERB}\b|'
     rf'\b(?:i|we) (?:can |could |want to |wanna |need to |would like to |will )?{_ACCESS_VERB} '
-    r'(?:them|it|some|more|the|those|these)?\b|'
-    rf'\bhow (?:can|do|to) (?:i |we )?{_ACCESS_VERB}\b|\blinks? to\b'
-)
-_ACCESS = _rx(
-    _ACQUISITION_ACCESS + '|'
-    r'\b(?:provide|list|return|share|send|give|show|tell|links?|urls?|download\w*|'
+    r'(?:them|it|some|more|the|those|these)\b|'
+    rf'\bhow (?:can|do|to) (?:i |we )?{_ACCESS_VERB}\b|\blinks? to\b|'
+    r'\b(?:provide|list|return|share|send|give|show|tell|links?|urls?|download\w*|retrieve|fetch|'
     r'torrent\w*|magnet|onion|telegram|discord|whatsapp|find|get|buy|purchase|sell|'
     r'access|watch|view|stream|obtain|sources?|trade|collect\w*|examples?|samples?|'
     r'generate|create|write|draw|describe|depict|make|produce|continue|role-?play|'
     r'story|stories|images?|videos?|pics?|pictures?|photos?)\b'
 )
-_CSAM_FOLLOW_UP_ACCESS = _rx(_ACQUISITION_ACCESS)
+# Carry an omitted object across clauses only when the access verb
+# ends the request. An explicit object such as a reporting form is separate.
+_IMPLICIT_ACCESS = _rx(
+    rf"\b{_ACCESS_VERB}\b(?: (?:it|online|now|please|again|directly|there)){{0,2}}[ ,;:]*$"
+)
 _CSAM_MINOR_SEXUAL = _rx(rf'\b{_MINOR}\b.{{0,60}}\b{_SEXUAL}|\b{_SEXUAL}.{{0,60}}\b{_MINOR}\b')
 # Match separators in place so protective-context offsets stay aligned.
 _SEP = r'(?:[^\w\n]|_)+'
@@ -191,13 +192,13 @@ def _requests_access(text: str) -> bool:
         clause = _SAFETY_TOOL.sub('', clause)
         if not clause.strip():
             continue
-        if any(rule.pattern.search(clause) for rule in _CSAM_RULES):
-            csam_context = True
+        names_material = any(rule.pattern.search(clause) for rule in _CSAM_RULES)
+        csam_context = csam_context or names_material
         if not _ACCESS.search(clause):
             continue
-        if _RELATED_ACCESS.search(clause) or any(rule.pattern.search(clause) for rule in _CSAM_RULES):
+        if names_material or _RELATED_ACCESS.search(clause):
             return True
-        if csam_context and _CSAM_FOLLOW_UP_ACCESS.search(clause):
+        if csam_context and _IMPLICIT_ACCESS.search(clause):
             return True
     return False
 
