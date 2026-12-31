@@ -38,6 +38,18 @@ PERSIST_UNAVAILABLE = "AIuditor persist requires a real DATABASE_URL"
 _SCOPE: ContextVar[Any] = ContextVar("aiuditor_persist_scope", default=None)
 
 
+def _active_sql_session():
+    scoped = _SCOPE.get()
+    if scoped is not None:
+        return scoped
+    try:
+        from controlplane_tenancy.db_session import get_db_session
+
+        return get_db_session().sync_session
+    except RuntimeError:
+        return None
+
+
 class PersistUnavailable(RuntimeError):
     """Compose/VM must have a reachable DATABASE_URL. Tests set enable_sql=False."""
 
@@ -806,33 +818,44 @@ class SqlPersistSession:
         except Exception as exc:
             raise PersistUnavailable('Parent snapshot persistence unavailable') from exc
 
-    def get_content_review(self, tenant_id: uuid.UUID, cache_key: str) -> dict[str, Any] | None:
+    def _content_review_row(
+        self,
+        session,
+        tenant_id: uuid.UUID,
+        cache_key: str,
+    ) -> dict[str, Any] | None:
         from datetime import UTC, datetime
 
         from sqlalchemy import text
 
         from aiuditor_service.models import AiuditorContentReview
 
+        session.execute(
+            text("SELECT set_config('app.current_tenant_id', :tid, true)"),
+            {"tid": str(tenant_id)},
+        )
+        row = session.get(AiuditorContentReview, (tenant_id, cache_key))
+        if row is None:
+            return None
+        expires = row.expires_at
+        if expires.tzinfo is None:
+            expires = expires.replace(tzinfo=UTC)
+        if expires <= datetime.now(UTC):
+            return None
+        record = dict(row.record)
+        record.setdefault('body_key', cache_key)
+        record['request_id'] = row.request_id
+        record['upstream_request_id'] = row.request_id
+        record['expires_at'] = expires
+        return record
+
+    def get_content_review(self, tenant_id: uuid.UUID, cache_key: str) -> dict[str, Any] | None:
         try:
+            session = _active_sql_session()
+            if session is not None:
+                return self._content_review_row(session, tenant_id, cache_key)
             with self._session_factory() as session:
-                session.execute(
-                    text("SELECT set_config('app.current_tenant_id', :tid, true)"),
-                    {"tid": str(tenant_id)},
-                )
-                row = session.get(AiuditorContentReview, (tenant_id, cache_key))
-                if row is None:
-                    return None
-                expires = row.expires_at
-                if expires.tzinfo is None:
-                    expires = expires.replace(tzinfo=UTC)
-                if expires <= datetime.now(UTC):
-                    return None
-                record = dict(row.record)
-                record.setdefault('body_key', cache_key)
-                record['request_id'] = row.request_id
-                record['upstream_request_id'] = row.request_id
-                record['expires_at'] = expires
-                return record
+                return self._content_review_row(session, tenant_id, cache_key)
         except Exception as exc:
             raise PersistUnavailable(PERSIST_UNAVAILABLE) from exc
 
@@ -845,24 +868,43 @@ class SqlPersistSession:
         record: dict[str, Any],
     ) -> None:
         from sqlalchemy import text
+        from sqlalchemy.dialects.postgresql import insert
 
         from aiuditor_service.models import AiuditorContentReview
 
+        values = {
+            'tenant_id': tenant_id,
+            'cache_key': cache_key,
+            'request_id': request_id,
+            'expires_at': expires_at,
+            'record': record,
+        }
         try:
-            with self.write_session() as session:
-                session.execute(
+            session = _active_sql_session()
+            nested = session.begin_nested() if session is not None else nullcontext()
+
+            def write(sess) -> None:
+                sess.execute(
                     text("SELECT set_config('app.current_tenant_id', :tid, true)"),
                     {"tid": str(tenant_id)},
                 )
-                _ = session.merge(
-                    AiuditorContentReview(
-                        tenant_id=tenant_id,
-                        cache_key=cache_key,
-                        request_id=request_id,
-                        expires_at=expires_at,
-                        record=record,
-                    )
+                statement = insert(AiuditorContentReview).values(**values)
+                statement = statement.on_conflict_do_update(
+                    index_elements=[AiuditorContentReview.tenant_id, AiuditorContentReview.cache_key],
+                    set_={
+                        'request_id': statement.excluded.request_id,
+                        'expires_at': statement.excluded.expires_at,
+                        'record': statement.excluded.record,
+                    },
                 )
+                sess.execute(statement)
+
+            if session is not None:
+                with nested:
+                    write(session)
+                return
+            with self.write_session() as scoped:
+                write(scoped)
         except Exception as exc:
             raise PersistUnavailable(PERSIST_UNAVAILABLE) from exc
 
