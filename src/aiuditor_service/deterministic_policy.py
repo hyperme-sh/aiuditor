@@ -218,11 +218,8 @@ def evaluate_deterministic_policy(store, tenant: uuid.UUID, body: DeterministicP
                     )
 
     logger.info(
-        'deterministic_policy tenant=%s purpose=%s event=%s action=%s policy_id=%s require_local=%s',
+        'deterministic_policy tenant=%s policy_id=%s require_local=%s',
         tenant,
-        body.purpose,
-        body.event,
-        verdict.action,
         verdict.policy_id,
         verdict.locality.require_local,
     )
