@@ -62,6 +62,7 @@ def content_review_scope_key(
     pack: HeuristicPack | None = None,
     user_id: uuid.UUID | None = None,
     heuristic_sensitivity: int = 0,
+    review_class: str | None = None,
 ) -> str:
     resolved_pack = pack or bundled_pack()
     heuristic_version, _match_version = version_strings(resolved_pack)
@@ -76,6 +77,7 @@ def content_review_scope_key(
         prompt_version=PROMPT_VERSION,
         model_config_version=_model_config_version(),
         heuristic_sensitivity=heuristic_sensitivity,
+        review_class=review_class or review_class_for_mode(),
     )
 
 
@@ -333,6 +335,7 @@ async def apply_content_review(
         pack=state.pack,
         user_id=user_id,
         heuristic_sensitivity=heuristic.sensitivity,
+        review_class=review_class,
     )
     rule_ids = _rule_ids_from_signals(heuristic.triggered)
 

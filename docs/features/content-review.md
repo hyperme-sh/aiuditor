@@ -18,12 +18,17 @@ Legacy `AIUDITOR_CONTENT_REVIEW=on` maps to `enabled`; `off` maps to `off`.
 
 ## Behavior (when shadow or enabled)
 
+A reporting question can establish the subject of a later access request,
+even across messages. A reporting label alone does not exempt a self-harm
+method query from review. An unseen repeat of a blocking trigger still
+requires coverage when the reviewer returns a clear decision.
+
 `POST /api/v1/aiuditor/review` still runs deterministic access and routing policy first. Permitted requests then pass through:
 
 1. **Public audit rules** — when `enabled` and outside enterprise (`AIUDITOR_ENTERPRISE_CONTEXT` unset), packaged `public.json` rules emit harness flags instead of binding deny/hold.
 2. **Heuristic pack** — `src/aiuditor_service/rules/heuristics.json` drives structured matchers. CSAM uses Gateway-aligned blocking rules (`gateway_csam.py`); other categories use non-graphic patterns in the versioned pack. Sensitivity is pack default `0–2`, overridable via `AIUDITOR_HEURISTIC_SENSITIVITY`. Per-category `match_thresholds` gate escalation.
 3. **Heuristic failure** — if pack evaluation errors, sensitivity is treated as `2` (maximum) for escalation thresholding.
-4. **Model review** — escalated categories call `POST /internal/v1/reviews` on ai-service with `review_input` (`triggered` + trimmed segments, ~2000-token budget). Results cache per body in `aiuditor_content_reviews` for ten minutes with single-flight sharing per cache key.
+4. **Model review** — escalated categories call `POST /internal/v1/reviews` on ai-service with `review_input` (`triggered` + trimmed segments, ~2000-token budget). Results are cached in `aiuditor_content_reviews` for ten minutes. Shadow and enabled reviews have separate keys for the same body. Concurrent callers sharing a key wait asynchronously for one review. A follower timeout or cancellation leaves the review running for other callers.
 5. **Rules-only fallback** — when no ai-service client is configured or ai-service returns `deterministic_only`, heuristics continue without charging review tokens and AIuditor emits `aiuditor.review.rules_only.v1`. Default-block categories (`csam`, `malware_intrusion`, `self_harm`) still **deny** when the heuristic pack determined the match without a filter failure. Blocking-category escalations after a heuristic evaluation failure continue with **flags** because they still need model confirmation.
 
 Blocking reviewer categories that cannot complete (unavailable / incomplete) yield retryable `deny` when `enabled`. Prompt bodies are not logged or stored.
