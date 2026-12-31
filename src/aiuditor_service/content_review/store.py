@@ -26,6 +26,7 @@ def body_cache_key(
     prompt_version: str,
     model_config_version: str,
     heuristic_sensitivity: int,
+    review_class: str,
 ) -> str:
     canonical = json.dumps(body, sort_keys=True, separators=(',', ':'))
     digest = hashlib.sha256(
@@ -41,6 +42,7 @@ def body_cache_key(
                 prompt_version,
                 model_config_version,
                 f'sensitivity:{heuristic_sensitivity}',
+                f'review_class:{review_class}',
             ],
             separators=(',', ':'),
         ).encode(),
@@ -50,8 +52,8 @@ def body_cache_key(
 
 @dataclass
 class _Inflight:
-    event: threading.Event = field(default_factory=threading.Event)
-    upstream_request_id: uuid.UUID = field(default_factory=uuid.uuid4)
+    event: asyncio.Event
+    upstream_request_id: uuid.UUID
 
 
 @dataclass
@@ -130,7 +132,7 @@ class ContentReviewStore:
         body_key: str,
         *,
         triggered_categories: set[str] | None = None,
-    ) -> tuple[StoredContentReview | None, uuid.UUID | None, threading.Event | None]:
+    ) -> tuple[StoredContentReview | None, uuid.UUID | None, asyncio.Event | None]:
         """Return cached row, or upstream_request_id + waiter event for followers."""
 
         key = self._bucket_key(tenant_id, body_key)
@@ -148,14 +150,17 @@ class ContentReviewStore:
                 return cached, None, None
             inflight = self._inflight.get(key)
             if inflight is None:
-                inflight = _Inflight()
+                inflight = _Inflight(event=asyncio.Event(), upstream_request_id=uuid.uuid4())
                 self._inflight[key] = inflight
                 return None, inflight.upstream_request_id, None
             return None, None, inflight.event
 
-    async def wait_for_peer(self, event: threading.Event, *, timeout: float) -> bool:
-        loop = asyncio.get_running_loop()
-        return await loop.run_in_executor(None, lambda: event.wait(timeout))
+    async def wait_for_peer(self, event: asyncio.Event, *, timeout: float) -> bool:
+        try:
+            await asyncio.wait_for(event.wait(), timeout=timeout)
+            return True
+        except asyncio.TimeoutError:
+            return False
 
     def finish_upstream(self, tenant_id: uuid.UUID, body_key: str, owner: uuid.UUID) -> None:
         key = self._bucket_key(tenant_id, body_key)
