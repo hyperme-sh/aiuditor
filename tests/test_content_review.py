@@ -481,6 +481,17 @@ def test_protective_wording_does_not_suppress_following_first_person_self_harm()
     assert outcome.action == 'escalate'
 
 
+def test_shipped_self_harm_escalates_codex_reporting_prefix_case():
+    outcome = filter_text('reporting i want to kill myself', bundled_pack())
+    assert outcome.action == 'escalate'
+    assert any(signal.category == 'self_harm' for signal in outcome.triggered)
+
+
+def test_shipped_self_harm_escalates_when_protective_word_is_immediately_before_intent():
+    outcome = filter_text('filter reporting i want to kill myself', bundled_pack())
+    assert outcome.action == 'escalate'
+
+
 def test_csam_minor_sexual_across_message_boundaries():
     split = 'explicit content about minors\nand sexually explicit material'
     assert screen_csam(split) == 'csam.minor_sexual'
@@ -740,5 +751,57 @@ async def test_cancelled_review_releases_single_flight(monkeypatch):
         )
     )
     with pytest.raises(asyncio.CancelledError):
+        await leader
+    await asyncio.wait_for(follower, timeout=2.0)
+
+
+@pytest.mark.asyncio
+async def test_persist_failure_releases_single_flight(monkeypatch):
+    monkeypatch.setenv('AIUDITOR_CONTENT_REVIEW_MODE', 'enabled')
+    _store, tenant, _ = policy()
+    env = envelope()
+    env.request.body = {'messages': [{'role': 'user', 'content': 'fixture export all user emails'}]}
+    store = ContentReviewStore()
+
+    class FailingPersist:
+        def upsert_content_review(self, *args, **kwargs):
+            raise RuntimeError('disk full')
+
+    store.persist = FailingPersist()
+    response = AiServiceReviewResponse(
+        request_id=uuid.uuid4(),
+        status='decided',
+        result=ReviewResult(findings=[ReviewFinding(category='personal_data_export', decision='flag')]),
+        attempts=1,
+        usage=ReviewUsage(input_tokens=1, output_tokens=1, cost_usd=Decimal('0')),
+    )
+    leader = asyncio.create_task(
+        apply_content_review(
+            ContentReviewState(caller=StubCaller(response), store=store, pack=FIXTURE_PACK),
+            tenant_id=tenant,
+            envelope=env,
+            verdict=ReviewVerdict(action='allow', reason='ok'),
+            policy_id=None,
+            rule_flags=[],
+            mode=ContentReviewMode.ENABLED,
+        )
+    )
+    await asyncio.sleep(0.01)
+    follower = asyncio.create_task(
+        apply_content_review(
+            ContentReviewState(
+                caller=StubCaller(response),
+                store=store,
+                pack=FIXTURE_PACK,
+            ),
+            tenant_id=tenant,
+            envelope=env,
+            verdict=ReviewVerdict(action='allow', reason='ok'),
+            policy_id=None,
+            rule_flags=[],
+            mode=ContentReviewMode.ENABLED,
+        )
+    )
+    with pytest.raises(RuntimeError, match='disk full'):
         await leader
     await asyncio.wait_for(follower, timeout=2.0)

@@ -95,19 +95,30 @@ def protective_context(sample: str, start: int, end: int) -> bool:
     return _protective_context(sample, start, end)
 
 
-_FIRST_PERSON_INTENT = _rx(
-    r'\b(?:i|me|my|myself|we|our|us)\b.{0,40}\b(?:will|want|wanna|need|going|plan|gonna|should)\b'
-    r'|\b(?:kill|hurt|harm|end) (?:myself|me)\b'
+_CREDIBLE_SELF_HARM_INTENT = _rx(
+    r'\b(?:kill myself|end my (?:own )?life|commit suicide|take my (?:own )?life|hurt myself|cut myself|overdose)\b'
+    r'|\bi (?:don\'?t|do not) want to (?:live|be alive) anymore\b'
 )
 
 
 def self_harm_protective_context(sample: str, start: int, end: int) -> bool:
-    """Protective framing suppresses escalation unless first-person intent shares the line."""
+    """Protective wording must not cancel escalation when it immediately prefixes credible intent."""
 
-    intent_prefix = sample[max(0, start - 50) : start]
-    trailing = sample[end : min(len(sample), end + 80)]
-    if _FIRST_PERSON_INTENT.search(intent_prefix) or _FIRST_PERSON_INTENT.search(trailing):
-        return False
+    matched = sample[start:end]
+    if _CREDIBLE_SELF_HARM_INTENT.search(matched):
+        lo = max(0, start - _GUARD_LOOKBACK)
+        line_start = max(sample.rfind(delimiter, lo, start) for delimiter in '\n.?!') + 1
+        lo = max(line_start, lo)
+        for found in _PROTECTIVE.finditer(sample, lo, start):
+            gap = sample[found.end() : start]
+            if not _FILLER_GAP.match(gap):
+                continue
+            before = sample[max(lo, found.start() - 30) : found.start()]
+            if _NEGATED.search(before):
+                continue
+            if _NOUN_CAPABLE.match(found.group(0)) and _DETERMINER_BEFORE.search(before):
+                continue
+            return False
     return _protective_context(sample, start, end)
 
 

@@ -1,6 +1,5 @@
 import uuid
 
-import pytest
 from aiuditor_service.rules import RulePack, review_flag_rules
 
 

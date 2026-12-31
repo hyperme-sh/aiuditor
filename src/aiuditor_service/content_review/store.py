@@ -138,11 +138,12 @@ class ContentReviewStore:
                 cached = self._load_persisted(tenant_id, body_key)
                 if cached is not None:
                     self._memory[key] = cached
-            if cached is not None and not self._expired(cached, datetime.now(UTC)):
-                if triggered_categories and not self.cache_covers_triggered(cached, triggered_categories):
-                    cached = None
-                else:
-                    return cached, None, None
+            if (
+                cached is not None
+                and not self._expired(cached, datetime.now(UTC))
+                and (not triggered_categories or self.cache_covers_triggered(cached, triggered_categories))
+            ):
+                return cached, None, None
             inflight = self._inflight.get(key)
             if inflight is None:
                 inflight = _Inflight()
@@ -189,8 +190,10 @@ class ContentReviewStore:
             prompt_version=prompt_version,
             model_config_version=model_config_version,
         )
-        self.put(tenant_id, row)
-        self.finish_upstream(tenant_id, body_key)
+        try:
+            self.put(tenant_id, row)
+        finally:
+            self.finish_upstream(tenant_id, body_key)
         return row
 
     @staticmethod

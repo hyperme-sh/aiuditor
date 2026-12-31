@@ -2,7 +2,6 @@ import uuid
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 
-import pytest
 from aiuditor_service.persist import SqlPersistSession, _SCOPE
 from controlplane_tenancy.db_session import reset_db_session, set_db_session
 

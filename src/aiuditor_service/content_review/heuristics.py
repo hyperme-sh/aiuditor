@@ -11,7 +11,6 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from aiuditor_service.content_review.contracts import HeuristicOutcome, TriggeredSignal
 from aiuditor_service.content_review.gateway_csam import (
     csam_classifier_version,
-    protective_context,
     screen_csam,
     self_harm_protective_context,
 )

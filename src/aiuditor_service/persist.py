@@ -918,16 +918,16 @@ class SqlPersistSession:
                     text("SELECT set_config('app.current_tenant_id', :tid, true)"),
                     {"tid": str(tenant_id)},
                 )
-                statement = insert(AiuditorContentReview).values(**values)
-                statement = statement.on_conflict_do_update(
+                stmt = insert(AiuditorContentReview).values(**values)
+                stmt = stmt.on_conflict_do_update(
                     index_elements=[AiuditorContentReview.tenant_id, AiuditorContentReview.cache_key],
                     set_={
-                        'request_id': statement.excluded.request_id,
-                        'expires_at': statement.excluded.expires_at,
-                        'record': statement.excluded.record,
+                        'request_id': stmt.excluded.request_id,
+                        'expires_at': stmt.excluded.expires_at,
+                        'record': stmt.excluded.record,
                     },
                 )
-                sess.execute(statement)
+                sess.execute(stmt)
                 self.purge_expired_content_reviews(tenant_id, session=sess)
 
             session = _active_sql_session()
