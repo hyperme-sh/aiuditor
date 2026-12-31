@@ -1122,3 +1122,18 @@ async def test_unseen_blocking_repeat_denies_fresh_and_cached_clear(monkeypatch)
         )
         assert verdict.action == 'deny'
     assert caller.calls == 1
+
+
+
+@pytest.mark.parametrize('phrase', ['fixture-self-harm-intent-text', 'fixture self ha\u200brm intent text'])
+@pytest.mark.parametrize('padding', ['', 'educational example ' * 100])
+def test_variant_trigger_visible_to_reviewer(phrase, padding):
+    from aiuditor_service.content_review.text import review_input_segments
+
+    text = f'{padding}Discuss the wording {phrase} in context.'
+    body = {'messages': [{'role': 'user', 'content': text}]}
+    outcome = filter_text(text, FIXTURE_PACK)
+    _, clearable = review_input_segments(
+        body, triggered=outcome.triggered, pack=FIXTURE_PACK, full_text=text, max_tokens=200,
+    )
+    assert 'self_harm' in clearable

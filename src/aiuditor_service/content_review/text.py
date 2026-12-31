@@ -160,19 +160,64 @@ def _snippet_includes_surrounding_context(blob: str, span: tuple[int, int], snip
     return match_text in norm_snippet and len(norm_snippet) > len(match_text)
 
 
+def _review_span(rule, variants: tuple[str, ...], blob: str) -> tuple[int, int] | None:
+    """Map a compact or punctuation match back to the normalized reviewer text."""
+    from aiuditor_service.content_review.match_engine import match_span
+
+    for variant in variants:
+        span = match_span(rule.match, variant)
+        if span is None:
+            continue
+        if variant == blob:
+            return span
+        return _source_span(variant, span, blob)
+    return None
+
+
+def _source_span(variant: str, span: tuple[int, int], blob: str) -> tuple[int, int] | None:
+    # Variants only remove boundaries or replace punctuation with spaces.
+    # Anchor each non-space character in order, including the prefix.
+    offset = 0
+    start = None
+    for index, char in enumerate(variant[:span[1]]):
+        if char.isspace():
+            continue
+        position = blob.find(char, offset)
+        if position < 0:
+            return None
+        if start is None and index >= span[0]:
+            start = position
+        offset = position + 1
+    if start is not None:
+        return start, offset
+    return None
+
+
 def _has_other_trigger(
-    pack: HeuristicPack, category: str, blob: str, compact: str, span: tuple[int, int], prefix: str
+    pack: HeuristicPack, category: str, variants: tuple[str, ...], span: tuple[int, int], prefix: str
 ) -> bool:
     """One supplemental window cannot establish coverage of another trigger."""
     from aiuditor_service.content_review.match_engine import match_node
 
+    blob = variants[0]
     visible = len(prefix) if blob.startswith(prefix) else 0
-    remainder = blob[visible:span[0]] + ' ' + blob[max(visible, span[1]):]
-    return any(
-        rule.category == category
-        and (match_node(rule.match, remainder) or (compact != blob and match_node(rule.match, compact)))
-        for rule in pack.rules
-    )
+    for variant in variants:
+        # Align the visible prefix and known occurrence in each representation.
+        remaining = []
+        offset = 0
+        for char in variant:
+            if char.isspace():
+                remaining.append(' ')
+                continue
+            offset = blob.find(char, offset) + 1
+            if not offset:
+                return True
+            if offset > visible and not span[0] < offset <= span[1]:
+                remaining.append(char)
+        remainder = _WHITESPACE.sub(' ', ''.join(remaining))
+        if any(rule.category == category and match_node(rule.match, remainder) for rule in pack.rules):
+            return True
+    return False
 
 
 def review_input_segments(
@@ -185,7 +230,7 @@ def review_input_segments(
 ) -> tuple[list[dict[str, str]], set[str]]:
     """Bounded reviewer segments plus categories the reviewer saw enough context to clear."""
 
-    from aiuditor_service.content_review.match_engine import match_span, normalize_text, normalize_text_compact
+    from aiuditor_service.content_review.match_engine import match_variants, normalize_text
 
     reserve = (
         min(_TRIGGER_CONTEXT_TOKEN_RESERVE, max(1, max_tokens // 2))
@@ -200,7 +245,7 @@ def review_input_segments(
     blob = normalize_text(full_text)
     prefix = normalize_text(covered)
     truncated = prefix != blob
-    compact = normalize_text_compact(full_text)
+    variants = {blocking: match_variants(full_text, blocking=blocking) for blocking in (True, False)}
     rules = {rule.id: rule for rule in pack.rules}
     clearable: set[str] = set()
     for signal in triggered:
@@ -210,11 +255,12 @@ def review_input_segments(
             excerpt = full_text[-512:] if signal.category == 'csam' else ''
             context = excerpt
         else:
-            span = match_span(rule.match, blob)
+            blocking = pack.categories[signal.category].reviewer_decision == 'block'
+            span = _review_span(rule, variants[blocking], blob)
             if span is None:
                 context = ''
             else:
-                if truncated and _has_other_trigger(pack, signal.category, blob, compact, span, prefix):
+                if truncated and _has_other_trigger(pack, signal.category, variants[blocking], span, prefix):
                     continue
                 context = _match_context_window(blob, span)
         if context and _segment_covered(covered, context):

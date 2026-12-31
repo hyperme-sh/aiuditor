@@ -47,6 +47,13 @@ def normalize_text_preserve_lines_compact(text: str) -> str:
     return '\n'.join(normalize_line(line) for line in (text or '').split('\n'))
 
 
+def match_variants(text: str, *, blocking: bool) -> tuple[str, ...]:
+    variants = [normalize_text(text), normalize_text_compact(text)]
+    if blocking:
+        variants += [re.sub(r"[^\w']+", " ", value.replace('_', ' ')).strip() for value in variants]
+    return tuple(dict.fromkeys(variants))
+
+
 def match_node(node: Any, blob: str) -> bool:
     if not isinstance(node, dict):
         return False

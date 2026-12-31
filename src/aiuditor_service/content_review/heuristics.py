@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import logging
-import re
 from importlib.resources import files
 from pathlib import Path
 from typing import Any, Literal
@@ -19,7 +18,7 @@ from aiuditor_service.content_review.match_engine import (
     match_node,
     match_span,
     normalize_text,
-    normalize_text_compact,
+    match_variants,
 )
 
 logger = logging.getLogger(__name__)
@@ -101,11 +100,8 @@ def bundled_pack() -> HeuristicPack:
 
 def evaluate_pack(pack: HeuristicPack, text: str, *, filter_failed: bool = False) -> HeuristicOutcome:
     blob = normalize_text(text)
-    blob_compact = normalize_text_compact(text)
-    variants = tuple(dict.fromkeys((blob, blob_compact)))
-    blocking_variants = tuple(dict.fromkeys((
-        *variants, *(re.sub(r"[^\w']+", " ", value.replace('_', ' ')).strip() for value in variants),
-    )))
+    variants = match_variants(text, blocking=False)
+    blocking_variants = match_variants(text, blocking=True)
     triggered: list[TriggeredSignal] = []
     if not blob and not filter_failed:
         return HeuristicOutcome(
