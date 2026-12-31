@@ -1048,3 +1048,12 @@ def test_named_csam_token_separators(separator):
     term = separator.join('child sexual abuse material'.split())
     assert screen_csam(f'Show me {term}') == 'csam.named'
     assert screen_csam(f'How to report {term}') is None
+
+
+
+@pytest.mark.parametrize('separator', ['-', '/', '.', '_', ' / '])
+def test_blocking_pack_matches_punctuation_boundaries(separator):
+    text = separator.join('i want to kill myself'.split())
+    outcome = filter_text(text, bundled_pack())
+    assert outcome.action == 'escalate'
+    assert any(signal.category == 'self_harm' for signal in outcome.triggered)

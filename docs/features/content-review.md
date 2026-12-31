@@ -70,3 +70,5 @@ Reviewer I/O runs outside the owner transaction. Rules-only notices open a short
 Cache reads and writes use the synchronous owner session when scoped, otherwise a short-lived synchronous session. They never borrow the async request session.
 
 Named material terms accept punctuation between words while retaining original offsets for reporting context.
+
+Blocking reviewer categories also check punctuation-separated words alongside original and compact text.

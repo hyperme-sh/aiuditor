@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import re
 from importlib.resources import files
 from pathlib import Path
 from typing import Any, Literal
@@ -101,6 +102,10 @@ def bundled_pack() -> HeuristicPack:
 def evaluate_pack(pack: HeuristicPack, text: str, *, filter_failed: bool = False) -> HeuristicOutcome:
     blob = normalize_text(text)
     blob_compact = normalize_text_compact(text)
+    variants = tuple(dict.fromkeys((blob, blob_compact)))
+    blocking_variants = tuple(dict.fromkeys((
+        *variants, *(re.sub(r"[^\w']+", " ", value.replace('_', ' ')).strip() for value in variants),
+    )))
     triggered: list[TriggeredSignal] = []
     if not blob and not filter_failed:
         return HeuristicOutcome(
@@ -125,16 +130,13 @@ def evaluate_pack(pack: HeuristicPack, text: str, *, filter_failed: bool = False
     base_sensitivity = effective_sensitivity(pack)
     sensitivity = 2 if filter_failed else base_sensitivity
     for rule in pack.rules:
-        active_blob = blob
+        policy = pack.categories[rule.category]
+        candidates = blocking_variants if policy.reviewer_decision == 'block' else variants
         try:
-            matched = match_node(rule.match, blob)
-            if not matched and blob_compact != blob:
-                matched = match_node(rule.match, blob_compact)
-                if matched:
-                    active_blob = blob_compact
+            active_blob = next((value for value in candidates if match_node(rule.match, value)), None)
         except (TypeError, ValueError):
-            matched = False
-        if not matched:
+            continue
+        if active_blob is None:
             continue
         if rule.category == 'self_harm':
             span = match_span(rule.match, active_blob)
