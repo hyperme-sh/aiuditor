@@ -72,6 +72,7 @@ class ReviewEnvelope(BaseModel):
     event: Literal['review', 'upstream_refusal'] = 'review'
     purpose: Literal['renter', 'ir', 'service'] = 'renter'
     connection_id: uuid.UUID | None = None
+    lease_id: uuid.UUID | None = None
     request: ReviewedRequest
     routing: Routing
     candidates: list[Candidate] = Field(min_length=1, max_length=128)
@@ -91,9 +92,18 @@ class ReviewEnvelope(BaseModel):
         return self
 
 
+class ReviewFlag(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    flag_id: uuid.UUID
+    category: str = Field(min_length=1, max_length=128)
+    severity: Literal['low', 'medium', 'high']
+    explanation: str = Field(min_length=1, max_length=512)
+
+
 class ReviewVerdict(BaseModel):
     action: Literal['allow', 'deny', 'modify', 'reroute']
     reason: str
     route: RouteConstraint | None = None
     allowed_models: list[str] = Field(default_factory=list)
     body: dict | None = None
+    flags: list[ReviewFlag] | None = None

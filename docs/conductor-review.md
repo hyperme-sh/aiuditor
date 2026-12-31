@@ -13,6 +13,14 @@ model and the full ordered candidate list. Each candidate has `tier`, `model_id`
 provider names are not assumed to imply locality; a Hypermesh destination uses
 provider `hypermesh` regardless of its transport protocol.
 
+Allow and reroute verdicts may include a `flags` array (category, severity,
+explanation, and stable `flag_id`). [hyperme-sh/conductor#157](https://github.com/hyperme-sh/conductor/pull/157)
+(merged to Conductor `main` as `5f955b3f`) accepts `flags` and ignores unknown
+JSON fields on verdicts. Deploy that Conductor revision or newer before enabling
+AIuditor content review modes that return `flags`. The `ReviewEnvelope` may carry
+optional `lease_id`; Conductor does not send it today. Packaged public audit rules
+outside enterprise environments contribute flags rather than binding denies.
+
 Operator-created policies accept optional `routing_policy`:
 
 ```json

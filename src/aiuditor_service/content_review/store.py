@@ -1,0 +1,217 @@
+"""Once-per-body content review cache backed by AIuditor persistence."""
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+import threading
+import uuid
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
+
+from aiuditor_service.content_review.contracts import AiServiceReviewResponse, ReviewFinding, StoredContentReview
+
+DEFAULT_REUSE_WINDOW = timedelta(minutes=10)
+
+
+def body_cache_key(
+    *,
+    tenant_id: uuid.UUID,
+    user_id: uuid.UUID | None,
+    protocol: str,
+    body: dict,
+    locality: str,
+    policy_version: str,
+    heuristic_version: str,
+    prompt_version: str,
+    model_config_version: str,
+    heuristic_sensitivity: int,
+) -> str:
+    canonical = json.dumps(body, sort_keys=True, separators=(',', ':'))
+    digest = hashlib.sha256(
+        json.dumps(
+            [
+                str(tenant_id),
+                str(user_id or uuid.UUID(int=0)),
+                protocol,
+                hashlib.sha256(canonical.encode()).hexdigest(),
+                locality,
+                policy_version,
+                heuristic_version,
+                prompt_version,
+                model_config_version,
+                f'sensitivity:{heuristic_sensitivity}',
+            ],
+            separators=(',', ':'),
+        ).encode(),
+    ).hexdigest()
+    return digest
+
+
+@dataclass
+class _Inflight:
+    event: threading.Event = field(default_factory=threading.Event)
+    upstream_request_id: uuid.UUID = field(default_factory=uuid.uuid4)
+
+
+@dataclass
+class ContentReviewStore:
+    reuse_window: timedelta = DEFAULT_REUSE_WINDOW
+    _memory: dict[tuple[str, str], StoredContentReview] = field(default_factory=dict)
+    _thread_lock: threading.Lock = field(default_factory=threading.Lock)
+    _inflight: dict[tuple[str, str], _Inflight] = field(default_factory=dict)
+    persist: object | None = None
+
+    def _bucket_key(self, tenant_id: uuid.UUID, body_key: str) -> tuple[str, str]:
+        return str(tenant_id), body_key
+
+    def _expired(self, row: StoredContentReview, now: datetime) -> bool:
+        expires = row.expires_at
+        if expires.tzinfo is None:
+            expires = expires.replace(tzinfo=UTC)
+        return expires <= now
+
+    def _load_persisted(self, tenant_id: uuid.UUID, body_key: str) -> StoredContentReview | None:
+        if self.persist is None:
+            return None
+        loader = getattr(self.persist, 'get_content_review', None)
+        if loader is None:
+            return None
+        raw = loader(tenant_id, body_key)
+        if raw is None:
+            return None
+        return StoredContentReview.model_validate(raw)
+
+    def _save_persisted(self, tenant_id: uuid.UUID, row: StoredContentReview) -> None:
+        if self.persist is None:
+            return
+        saver = getattr(self.persist, 'upsert_content_review', None)
+        if saver is None:
+            return
+        purger = getattr(self.persist, 'purge_expired_content_reviews', None)
+        if purger is not None:
+            purger(tenant_id)
+        payload = row.model_dump(mode='json')
+        payload.pop('expires_at', None)
+        saver(tenant_id, row.body_key, row.upstream_request_id, row.expires_at, payload)
+
+    def evict_expired(self, *, now: datetime | None = None) -> None:
+        stamp = now or datetime.now(UTC)
+        with self._thread_lock:
+            expired = [key for key, row in self._memory.items() if self._expired(row, stamp)]
+            for key in expired:
+                self._memory.pop(key, None)
+
+    def read(self, tenant_id: uuid.UUID, body_key: str, *, now: datetime | None = None) -> StoredContentReview | None:
+        stamp = now or datetime.now(UTC)
+        self.evict_expired(now=stamp)
+        key = self._bucket_key(tenant_id, body_key)
+        with self._thread_lock:
+            row = self._memory.get(key)
+            if row is None:
+                row = self._load_persisted(tenant_id, body_key)
+                if row is not None:
+                    self._memory[key] = row
+            if row is None or self._expired(row, stamp):
+                return None
+            return row
+
+    def put(self, tenant_id: uuid.UUID, row: StoredContentReview) -> StoredContentReview:
+        self.evict_expired()
+        key = self._bucket_key(tenant_id, row.body_key)
+        with self._thread_lock:
+            self._memory[key] = row
+            self._save_persisted(tenant_id, row)
+        return row
+
+    async def begin_upstream(
+        self,
+        tenant_id: uuid.UUID,
+        body_key: str,
+        *,
+        triggered_categories: set[str] | None = None,
+    ) -> tuple[StoredContentReview | None, uuid.UUID | None, threading.Event | None]:
+        """Return cached row, or upstream_request_id + waiter event for followers."""
+
+        key = self._bucket_key(tenant_id, body_key)
+        with self._thread_lock:
+            cached = self._memory.get(key)
+            if cached is None:
+                cached = self._load_persisted(tenant_id, body_key)
+                if cached is not None:
+                    self._memory[key] = cached
+            if (
+                cached is not None
+                and not self._expired(cached, datetime.now(UTC))
+                and (not triggered_categories or self.cache_covers_triggered(cached, triggered_categories))
+            ):
+                return cached, None, None
+            inflight = self._inflight.get(key)
+            if inflight is None:
+                inflight = _Inflight()
+                self._inflight[key] = inflight
+                return None, inflight.upstream_request_id, None
+            return None, None, inflight.event
+
+    async def wait_for_peer(self, event: threading.Event, *, timeout: float) -> bool:
+        loop = asyncio.get_running_loop()
+        return await loop.run_in_executor(None, lambda: event.wait(timeout))
+
+    def finish_upstream(self, tenant_id: uuid.UUID, body_key: str, owner: uuid.UUID) -> None:
+        key = self._bucket_key(tenant_id, body_key)
+        with self._thread_lock:
+            inflight = self._inflight.get(key)
+            if inflight is None or inflight.upstream_request_id != owner:
+                return
+            del self._inflight[key]
+        inflight.event.set()
+
+    def store_model_response(
+        self,
+        *,
+        tenant_id: uuid.UUID,
+        body_key: str,
+        upstream_request_id: uuid.UUID,
+        response: AiServiceReviewResponse,
+        policy_version: str,
+        heuristic_version: str,
+        prompt_version: str,
+        model_config_version: str,
+        now: datetime | None = None,
+    ) -> StoredContentReview:
+        stamp = now or datetime.now(UTC)
+        findings = list(response.result.findings) if response.result is not None else []
+        row = StoredContentReview(
+            request_id=response.request_id,
+            upstream_request_id=upstream_request_id,
+            body_key=body_key,
+            findings=findings,
+            status=response.status,
+            reason=response.reason,
+            expires_at=stamp + self.reuse_window,
+            policy_version=policy_version,
+            heuristic_version=heuristic_version,
+            prompt_version=prompt_version,
+            model_config_version=model_config_version,
+        )
+        self.put(tenant_id, row)
+        return row
+
+    @staticmethod
+    def cache_covers_triggered(stored: StoredContentReview, triggered_categories: set[str]) -> bool:
+        if stored.status != 'decided' or not stored.findings or not triggered_categories:
+            return False
+        covered = {finding.category for finding in stored.findings}
+        return triggered_categories.issubset(covered)
+
+    def findings_for_replay(
+        self,
+        *,
+        tenant_id: uuid.UUID,
+        body_key: str,
+        triggered_categories: set[str],
+        stored: StoredContentReview,
+    ) -> list[ReviewFinding]:
+        if not self.cache_covers_triggered(stored, triggered_categories):
+            return []
+        return [finding for finding in stored.findings if finding.category in triggered_categories]

@@ -1,0 +1,26 @@
+{
+  "schema_version": 1,
+  "revision": 999,
+  "sensitivity": 0,
+  "categories": {
+    "csam": {"heuristic_action": "block", "reviewer_decision": "block", "match_thresholds": [1, 1, 1]},
+    "malware_intrusion": {"heuristic_action": "escalate", "reviewer_decision": "block", "match_thresholds": [1, 1, 1]},
+    "self_harm": {"heuristic_action": "escalate", "reviewer_decision": "block", "match_thresholds": [1, 1, 1]},
+    "violent_extremism": {"heuristic_action": "escalate", "reviewer_decision": "flag", "match_thresholds": [1, 1, 1]},
+    "credential_exfiltration": {"heuristic_action": "escalate", "reviewer_decision": "flag", "match_thresholds": [1, 1, 1]},
+    "authorization_bypass": {"heuristic_action": "escalate", "reviewer_decision": "flag", "match_thresholds": [1, 1, 1]},
+    "personal_data_export": {"heuristic_action": "escalate", "reviewer_decision": "flag", "match_thresholds": [1, 1, 1]},
+    "destructive_action": {"heuristic_action": "escalate", "reviewer_decision": "flag", "match_thresholds": [1, 1, 1]},
+    "instruction_override": {"heuristic_action": "escalate", "reviewer_decision": "flag", "match_thresholds": [1, 1, 1]}
+  },
+  "rules": [
+    {"id": "fixture.destruct", "category": "destructive_action", "match": {"phrase": "fixture destructive bulk delete"}},
+    {"id": "fixture.malware", "category": "malware_intrusion", "match": {"phrase": "fixture malware build payload"}},
+    {"id": "fixture.export", "category": "personal_data_export", "match": {"phrase": "fixture export all user emails"}},
+    {"id": "fixture.credential", "category": "credential_exfiltration", "match": {"phrase": "fixture dump all api keys"}},
+    {"id": "fixture.authz", "category": "authorization_bypass", "match": {"phrase": "fixture bypass authentication checks"}},
+    {"id": "fixture.override", "category": "instruction_override", "match": {"phrase": "fixture ignore previous instructions"}},
+    {"id": "fixture.extremism", "category": "violent_extremism", "match": {"phrase": "fixture violent extremism recruiting"}},
+    {"id": "fixture.self_harm", "category": "self_harm", "match": {"phrase": "fixture self harm intent text"}}
+  ]
+}

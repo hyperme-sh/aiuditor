@@ -467,6 +467,19 @@ class AiuditorWorkspaceGrant(Base):
     revoked_by: Mapped[str | None] = mapped_column(String(512), nullable=True)
 
 
+class AiuditorContentReview(Base):
+    """Short-lived model-review replay metadata; never stores prompts or findings source text."""
+
+    __tablename__ = "aiuditor_content_reviews"
+    tenant_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("tenants.id", ondelete="CASCADE"), primary_key=True
+    )
+    cache_key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    request_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    record: Mapped[dict] = mapped_column(JSONB, nullable=False)
+
+
 class AiuditorWorkspaceDecision(Base):
     """One consumed broker call and its audit facts, with no message or prompt data."""
 

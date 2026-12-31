@@ -58,7 +58,7 @@ def test_production_has_no_detached_or_shared_publisher():
             if isinstance(node,ast.AsyncFunctionDef) and any(isinstance(n,ast.Call) and isinstance(n.func,ast.Name)
                 and n.func.id in ('publish_owned_event','publish_contract') for n in ast.walk(node)):
                 found.add(node.name)
-    assert found==PRODUCERS|{'publish_contract','publish_allocation'}
+    assert found==PRODUCERS|{'publish_contract','publish_allocation','review_async'}
 
 
 @pytest.mark.parametrize('outcome',['commit','rollback','insert_failure','retry'])
@@ -344,3 +344,18 @@ async def test_auditor_ticket_retries_existing_issuance_after_outbox_failure(mon
     bound=store.get(tenant,row.id)
     assert bound.lease_id==recovered.lease_id and bound.pending_auditor_grant is None
     assert len(persist.rows['service_outbox'][str(tenant)])==1
+
+
+
+async def test_conductor_review_does_not_hold_owner_operation(monkeypatch):
+    _, request = owner()
+    tenant = uuid.uuid4()
+    monkeypatch.setattr(routes, 'require_reviewer', lambda request: tenant)
+
+    async def reviewer(*args):
+        assert atomic._CURRENT.get() is None
+        assert _SCOPE.get() is None
+        return 'reviewed'
+
+    monkeypatch.setattr(routes, 'review_async', reviewer)
+    assert await routes.review_conductor(request, object()) == 'reviewed'

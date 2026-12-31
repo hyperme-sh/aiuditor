@@ -9,8 +9,10 @@ review-required deny; it does not fabricate an inbox approval. Multiple audit
 layers intersect. AIuditor does not select models or optimize routing.
 
 The open-source baseline is `aiuditor_service/rules/public.json`: credential
-exfiltration and authorization bypass are denied; destructive actions and personal
-data export require review. These are exact structured class selectors, not a
+exfiltration, authorization bypass, destructive actions, and personal data export
+return harness flags outside enterprise deployments (`action: flag` in the public
+pack). Enterprise context (`AIUDITOR_ENTERPRISE_CONTEXT`) restores binding deny and
+hold outcomes for those rules when configured. These are exact structured class selectors, not a
 claim that string matching detects unsafe text. The authenticated upstream supplies
 the classification. Existing requests still need an explicit tenant allow policy.
 
