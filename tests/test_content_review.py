@@ -139,6 +139,7 @@ async def test_body_reuse_skips_second_model_call(monkeypatch):
         mode=ContentReviewMode.ENABLED,
     )
     assert verdict_one.flags and verdict_two.flags
+    assert verdict_one.flags[0].flag_id == verdict_two.flags[0].flag_id
     assert caller.calls == 1
 
 

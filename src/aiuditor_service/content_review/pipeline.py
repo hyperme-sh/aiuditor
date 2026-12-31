@@ -21,6 +21,7 @@ from aiuditor_service.content_review.explanations import (
     SELF_HARM_DENY_REASON,
     flag_for_category,
 )
+from aiuditor_service.content_review.flag_ids import deterministic_flag_id
 from aiuditor_service.content_review.heuristics import (
     HeuristicPack,
     bundled_pack,
@@ -53,6 +54,73 @@ def _policy_version(policy_id: uuid.UUID | None) -> str:
     return f'policy:{policy_id}' if policy_id else 'policy:none'
 
 
+def content_review_scope_key(
+    *,
+    tenant_id: uuid.UUID,
+    envelope: ReviewEnvelope,
+    policy_id: uuid.UUID | None,
+    pack: HeuristicPack | None = None,
+    user_id: uuid.UUID | None = None,
+) -> str:
+    resolved_pack = pack or bundled_pack()
+    heuristic_version, _match_version = version_strings(resolved_pack)
+    return body_cache_key(
+        tenant_id=tenant_id,
+        user_id=user_id,
+        protocol=envelope.request.protocol,
+        body=envelope.request.body,
+        locality=envelope.routing.locality,
+        policy_version=_policy_version(policy_id),
+        heuristic_version=heuristic_version,
+        prompt_version=PROMPT_VERSION,
+        model_config_version=_model_config_version(),
+    )
+
+
+def _rule_ids_from_signals(signals: list[TriggeredSignal]) -> dict[str, str]:
+    rule_ids: dict[str, str] = {}
+    for signal in sorted(signals, key=lambda item: (item.category, item.rule_id)):
+        rule_ids.setdefault(signal.category, signal.rule_id)
+    return rule_ids
+
+
+def review_flag(
+    *,
+    scope_key: str,
+    category: str,
+    rule_id: str,
+) -> ReviewFlag | None:
+    meta = flag_for_category(category)
+    if meta is None:
+        return None
+    severity, explanation = meta
+    return ReviewFlag(
+        flag_id=deterministic_flag_id(scope_key=scope_key, category=category, rule_id=rule_id),
+        category=category,
+        severity=severity,  # type: ignore[arg-type]
+        explanation=explanation,
+    )
+
+
+def flags_from_categories(
+    categories: set[str],
+    *,
+    scope_key: str,
+    rule_ids: dict[str, str] | None = None,
+) -> list[ReviewFlag]:
+    resolved_rule_ids = rule_ids or {}
+    flags: list[ReviewFlag] = []
+    for category in sorted(categories):
+        flag = review_flag(
+            scope_key=scope_key,
+            category=category,
+            rule_id=resolved_rule_ids.get(category, 'reviewer'),
+        )
+        if flag is not None:
+            flags.append(flag)
+    return flags
+
+
 def _blocking_categories(pack: HeuristicPack) -> frozenset[str]:
     return frozenset(
         category
@@ -67,24 +135,6 @@ def _flag_categories(pack: HeuristicPack) -> frozenset[str]:
         for category, policy in pack.categories.items()
         if policy.reviewer_decision == 'flag'
     )
-
-
-def flags_from_categories(categories: set[str]) -> list[ReviewFlag]:
-    flags: list[ReviewFlag] = []
-    for category in sorted(categories):
-        meta = flag_for_category(category)
-        if meta is None:
-            continue
-        severity, explanation = meta
-        flags.append(
-            ReviewFlag(
-                flag_id=uuid.uuid4(),
-                category=category,
-                severity=severity,  # type: ignore[arg-type]
-                explanation=explanation,
-            )
-        )
-    return flags
 
 
 def merge_flags(*groups: list[ReviewFlag] | None) -> list[ReviewFlag]:
@@ -252,12 +302,21 @@ async def apply_content_review(
     if assessed.flags is None:
         assessed.flags = []
     deadline_secs = review_deadline_seconds()
+    scope_key = content_review_scope_key(
+        tenant_id=tenant_id,
+        envelope=envelope,
+        policy_id=policy_id,
+        pack=state.pack,
+        user_id=user_id,
+    )
 
     text = extract_text(envelope.request.body)
     try:
         heuristic: HeuristicOutcome = filter_text(text, state.pack)
     except ValueError:
         heuristic = filter_text_on_failure(text, state.pack)
+
+    rule_ids = _rule_ids_from_signals(heuristic.triggered)
 
     if heuristic.action == 'block':
         if enabled:
@@ -271,7 +330,11 @@ async def apply_content_review(
             )
         return customer, None
 
-    heuristic_flags = flags_from_categories({signal.category for signal in heuristic.triggered})
+    heuristic_flags = flags_from_categories(
+        {signal.category for signal in heuristic.triggered},
+        scope_key=scope_key,
+        rule_ids=rule_ids,
+    )
     combined_rule_flags = merge_flags(rule_flags, heuristic_flags)
 
     if heuristic.action != 'escalate':
@@ -285,17 +348,7 @@ async def apply_content_review(
     prompt_version = PROMPT_VERSION
     model_version = _model_config_version()
     locality = envelope.routing.locality
-    body_key = body_cache_key(
-        tenant_id=tenant_id,
-        user_id=user_id,
-        protocol=envelope.request.protocol,
-        body=envelope.request.body,
-        locality=locality,
-        policy_version=policy_version,
-        heuristic_version=heuristic_version,
-        prompt_version=prompt_version,
-        model_config_version=model_version,
-    )
+    body_key = scope_key
 
     subject = ReviewSubject(
         tenant_id=tenant_id,
@@ -461,7 +514,7 @@ async def apply_content_review(
             flagged |= triggered_categories & (state._blocking | state._flagging)
 
     flagged |= unclear & state._flagging
-    model_flags = flags_from_categories(flagged)
+    model_flags = flags_from_categories(flagged, scope_key=scope_key, rule_ids=rule_ids)
 
     if deny_reason is not None:
         if enabled:
