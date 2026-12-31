@@ -11,7 +11,7 @@ import json
 import uuid
 
 from controlplane_events.envelope import ControlPlaneEventEnvelope
-from controlplane_events.contracts import validate_event_envelope
+from aiuditor_service.supplemental_event_contracts import validate_event_envelope
 from controlplane_events.publisher import refuse_forbidden_payload
 from aiuditor_service.persist import MemoryPersistSession, SqlPersistSession, _SCOPE
 
@@ -136,12 +136,7 @@ async def publish_owned_event(request, *, tenant_id, event_type, payload, event_
     event_id = uuid.uuid5(uuid.NAMESPACE_URL, identity)
     envelope = ControlPlaneEventEnvelope(service='aiuditor', tenant_id=tenant_id,
         event_type=event_type, payload=payload, correlation_id=str(event_id))
-    try:
-        validate_event_envelope(envelope)
-    except KeyError:
-        from aiuditor_service.owner_event_wire import validate_aiuditor_wire_event
-
-        validate_aiuditor_wire_event(event_type, payload)
+    validate_event_envelope(envelope)
     encoded = envelope.model_dump(mode='json')
     if len(json.dumps({'event_id':str(event_id),'envelope':encoded}).encode()) > 262144:
         raise ValueError('Owner event exceeds delivery limit')

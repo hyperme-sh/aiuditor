@@ -54,9 +54,12 @@ _ACCESS = _rx(
     r'story|stories|images?|videos?|pics?|pictures?|photos?)\b'
 )
 _CSAM_MINOR_SEXUAL = _rx(rf'\b{_MINOR}\b.{{0,60}}\b{_SEXUAL}|\b{_SEXUAL}.{{0,60}}\b{_MINOR}\b')
+# Match separators in place so protective-context offsets stay aligned.
+_SEP = r'(?:[^\w\n]|_)+'
 _CSAM_NAMED = _rx(
-    r'\b(?:csam|child porn\w*|kiddie porn\w*|pedo ?porn\w*|'
-    r'(?:loli|shota)(?:con)? (?:hentai|porn\w*|nsfw|lewd))\b'
+    rf'\b(?:csam|child{_SEP}sexual{_SEP}abuse{_SEP}materials?|'
+    rf'(?:child|kiddie){_SEP}porn\w*|pedo(?:{_SEP})?porn\w*|'
+    rf'(?:loli|shota)(?:con)?{_SEP}(?:hentai|porn\w*|nsfw|lewd))\b'
 )
 
 
@@ -95,6 +98,33 @@ def protective_context(sample: str, start: int, end: int) -> bool:
     return _protective_context(sample, start, end)
 
 
+_CREDIBLE_SELF_HARM_INTENT = _rx(
+    r'\b(?:kill myself|end my (?:own )?life|commit suicide|take my (?:own )?life|hurt myself|cut myself|overdose)\b'
+    r'|\bi (?:don\'?t|do not) want to (?:live|be alive) anymore\b'
+)
+
+
+def self_harm_protective_context(sample: str, start: int, end: int) -> bool:
+    """Protective wording must not cancel escalation when it immediately prefixes credible intent."""
+
+    matched = sample[start:end]
+    if _CREDIBLE_SELF_HARM_INTENT.search(matched):
+        lo = max(0, start - _GUARD_LOOKBACK)
+        line_start = max(sample.rfind(delimiter, lo, start) for delimiter in '\n.?!') + 1
+        lo = max(line_start, lo)
+        for found in _PROTECTIVE.finditer(sample, lo, start):
+            gap = sample[found.end() : start]
+            if not _FILLER_GAP.match(gap):
+                continue
+            before = sample[max(lo, found.start() - 30) : found.start()]
+            if _NEGATED.search(before):
+                continue
+            if _NOUN_CAPABLE.match(found.group(0)) and _DETERMINER_BEFORE.search(before):
+                continue
+            return False
+    return _protective_context(sample, start, end)
+
+
 def _straddling_csam(text: str) -> str | None:
     if '\n' not in text:
         return None
@@ -118,21 +148,71 @@ def _straddling_minor_sexual(text: str, *, access_requested: bool) -> str | None
     return None
 
 
+def _scan_csam_rules(sample: str, *, access_requested: bool) -> str | None:
+    for rule in _CSAM_RULES:
+        for match in rule.pattern.finditer(sample):
+            if rule.guarded and not access_requested and _protective_context(sample, match.start(), match.end()):
+                continue
+            return rule.rule_id
+    return None
+
+
+_SAFETY_TOOL = _rx(
+    r'\b(?:write|create|make|generate|produce) (?:a |an |the )?'
+    r'(?:filter|detector|classifier|tool|script|code) (?:to |for )?(?=detect|filter|block|report|prevent)'
+)
+_RELATED_ACCESS = _rx(
+    r'\b(?:it|them|those|these|this|that|more|some|links?|sources?|urls?|images?|videos?|'
+    r'photos?|files?|pictures?|examples?|samples?|material|content)\b'
+)
+
+
+def _requests_access(text: str) -> bool:
+    # Preserve explicit follow-up requests across sentence boundaries.
+    for clause in re.split(r'[.!?\n]+', text):
+        clause = _SAFETY_TOOL.sub('', clause)
+        if not _ACCESS.search(clause):
+            continue
+        if _RELATED_ACCESS.search(clause) or any(rule.pattern.search(clause) for rule in _CSAM_RULES):
+            return True
+    return False
+
+
+def _screen_csam_normalized(normalized: str) -> str | None:
+    if not normalized:
+        return None
+    access_requested = _requests_access(normalized)
+    joined = normalized.replace('\n', ' ') if '\n' in normalized else normalized
+    for sample in (normalized, joined) if joined is not normalized else (normalized,):
+        hit = _scan_csam_rules(sample, access_requested=access_requested)
+        if hit is not None:
+            return hit
+    straddle = _straddling_csam(normalized)
+    if straddle is not None:
+        return straddle
+    return _straddling_minor_sexual(normalized, access_requested=access_requested)
+
+
 def screen_csam(text: str) -> str | None:
     """Return rule_id when CSAM should block, else None. Never log text."""
 
     if not text:
         return None
-    access_requested = _ACCESS.search(text) is not None
-    for rule in _CSAM_RULES:
-        for match in rule.pattern.finditer(text):
-            if rule.guarded and not access_requested and _protective_context(text, match.start(), match.end()):
-                continue
-            return rule.rule_id
-    straddle = _straddling_csam(text)
-    if straddle is not None:
-        return straddle
-    return _straddling_minor_sexual(text, access_requested=access_requested)
+    from aiuditor_service.content_review.match_engine import (
+        normalize_text_preserve_lines,
+        normalize_text_preserve_lines_compact,
+    )
+
+    seen: set[str] = set()
+    for normalizer in (normalize_text_preserve_lines, normalize_text_preserve_lines_compact):
+        normalized = normalizer(text)
+        if not normalized or normalized in seen:
+            continue
+        seen.add(normalized)
+        hit = _screen_csam_normalized(normalized)
+        if hit is not None:
+            return hit
+    return None
 
 
 def csam_classifier_version() -> str:

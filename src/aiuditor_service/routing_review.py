@@ -21,22 +21,34 @@ def matches(candidate, selectors):
                or (s.provider is not None and candidate.provider == s.provider) for s in selectors)
 
 
-def _rule_flags(tenant, *, purpose, prompt_class) -> list[ReviewFlag]:
+def _rule_flags(
+    tenant,
+    *,
+    purpose,
+    prompt_class,
+    scope_key: str | None,
+) -> list[ReviewFlag]:
     from aiuditor_service.content_review.explanations import flag_for_category
+    from aiuditor_service.content_review.flag_ids import deterministic_flag_id
     from aiuditor_service.content_review.mode import exposes_flags
-    from aiuditor_service.rules import public_flags
+    from aiuditor_service.rules import review_flag_rules
 
     if not exposes_flags():
         return []
     flags: list[ReviewFlag] = []
-    for rule in public_flags(tenant, purpose=purpose, prompt_class=prompt_class):
+    for rule in review_flag_rules(tenant, purpose=purpose, prompt_class=prompt_class):
         meta = flag_for_category(rule.prompt_class)
         if meta is None:
             continue
         severity, explanation = meta
+        flag_id = (
+            deterministic_flag_id(scope_key=scope_key, category=rule.prompt_class, rule_id=rule.id)
+            if scope_key is not None
+            else uuid.uuid4()
+        )
         flags.append(
             ReviewFlag(
-                flag_id=uuid.uuid4(),
+                flag_id=flag_id,
                 category=rule.prompt_class,
                 severity=severity,  # type: ignore[arg-type]
                 explanation=explanation,
@@ -45,14 +57,38 @@ def _rule_flags(tenant, *, purpose, prompt_class) -> list[ReviewFlag]:
     return flags
 
 
-def review_routing(store, tenant, envelope) -> tuple[ReviewVerdict, object | None, list[ReviewFlag]]:
+def review_routing(
+    store,
+    tenant,
+    envelope,
+    *,
+    scope_key: str | None = None,
+    user_id: uuid.UUID | None = None,
+) -> tuple[ReviewVerdict, object | None, list[ReviewFlag]]:
     policy = select_policy(store, tenant, purpose=envelope.purpose,
         prompt_class=envelope.routing.job_class,
         connection_id=envelope.connection_id)
     rules = policy.routing_policy if policy and policy.routing_policy else RoutingPolicy()
     from aiuditor_service.rules import constraints
     pack_actions = constraints(tenant, purpose=envelope.purpose, prompt_class=envelope.routing.job_class)
-    rule_flags = _rule_flags(tenant, purpose=envelope.purpose, prompt_class=envelope.routing.job_class)
+    if scope_key is None:
+        from aiuditor_service.content_review.mode import exposes_flags, runs_content_pipeline
+
+        if exposes_flags() or runs_content_pipeline():
+            from aiuditor_service.content_review.pipeline import content_review_scope_key
+
+            scope_key = content_review_scope_key(
+                tenant_id=tenant,
+                envelope=envelope,
+                policy_id=policy.id if policy else None,
+                user_id=user_id,
+            )
+    rule_flags = _rule_flags(
+        tenant,
+        purpose=envelope.purpose,
+        prompt_class=envelope.routing.job_class,
+        scope_key=scope_key,
+    )
     if pack_actions & {'deny', 'hold'}:
         verdict = ReviewVerdict(action='deny', reason='Audit rules deny this request or require operator review')
     elif policy is None or policy.disposition != PolicyDisposition.ALLOW:
@@ -87,7 +123,12 @@ def review(store, tenant, envelope):
     mode = content_review_mode()
     if mode != ContentReviewMode.OFF and verdict.action != 'deny':
         from aiuditor_service.content_review.heuristics import filter_text, filter_text_on_failure
-        from aiuditor_service.content_review.pipeline import flags_from_categories, merge_flags
+        from aiuditor_service.content_review.pipeline import (
+            _rule_ids_from_signals,
+            content_review_scope_key,
+            flags_from_categories,
+            merge_flags,
+        )
         from aiuditor_service.content_review.text import extract_text
 
         text = extract_text(envelope.request.body)
@@ -95,6 +136,12 @@ def review(store, tenant, envelope):
             heuristic = filter_text(text)
         except ValueError:
             heuristic = filter_text_on_failure(text)
+        scope_key = content_review_scope_key(
+            tenant_id=tenant,
+            envelope=envelope,
+            policy_id=policy_id,
+            heuristic_sensitivity=heuristic.sensitivity,
+        )
         if exposes_flags() and heuristic.action == 'block':
             verdict = ReviewVerdict(
                 action='deny',
@@ -102,7 +149,14 @@ def review(store, tenant, envelope):
                 flags=verdict.flags,
             )
         elif exposes_flags() and heuristic.triggered:
-            verdict.flags = merge_flags(verdict.flags, flags_from_categories({t.category for t in heuristic.triggered})) or None
+            verdict.flags = merge_flags(
+                verdict.flags,
+                flags_from_categories(
+                    {t.category for t in heuristic.triggered},
+                    scope_key=scope_key,
+                    rule_ids=_rule_ids_from_signals(heuristic.triggered),
+                ),
+            ) or None
     elif not exposes_flags():
         verdict.flags = None
     logger.info('conductor_review %s', json.dumps({
@@ -114,7 +168,14 @@ def review(store, tenant, envelope):
 
 
 async def review_async(request, store, tenant, envelope) -> ReviewVerdict:
-    verdict, policy_id, rule_flags = review_routing(store, tenant, envelope)
+    user_id = None
+    header = request.headers.get('X-User-ID')
+    if header:
+        try:
+            user_id = uuid.UUID(header)
+        except ValueError:
+            user_id = None
+    verdict, policy_id, rule_flags = review_routing(store, tenant, envelope, user_id=user_id)
     from aiuditor_service.content_review.mode import ContentReviewMode, content_review_mode, runs_content_pipeline
 
     rules_only = None
@@ -125,13 +186,6 @@ async def review_async(request, store, tenant, envelope) -> ReviewVerdict:
         state = getattr(request.app.state, 'content_review', None)
         if state is None:
             state = build_content_review_state(persist=getattr(request.app.state, 'aiuditor_persist', None))
-        user_id = None
-        header = request.headers.get('X-User-ID')
-        if header:
-            try:
-                user_id = uuid.UUID(header)
-            except ValueError:
-                user_id = None
         verdict, rules_only = await apply_content_review(
             state,
             tenant_id=tenant,
@@ -160,22 +214,24 @@ async def review_async(request, store, tenant, envelope) -> ReviewVerdict:
         'policy_id': str(policy.id) if policy else None,
         'verdict': verdict.model_dump(mode='json', exclude_none=True)}, sort_keys=True))
     if rules_only is not None:
-        from aiuditor_service.atomic_events import publish_owned_event
+        from aiuditor_service.atomic_events import operation, publish_owned_event
+        from aiuditor_service.content_review.rules_only_event import rules_only_event_payload
         from aiuditor_service.events import REVIEW_RULES_ONLY_V1
 
-        payload = {
-            'reason': rules_only.reason,
-            'review_class': rules_only.review_class,
-            'request_id': str(rules_only.request_id),
-            'policy_version': rules_only.policy_version,
-            'heuristic_version': rules_only.heuristic_version,
-            'model_config_version': rules_only.model_config_version,
-            'outcome': rules_only.outcome,
-            'triggered_categories': list(rules_only.triggered_categories),
-            'occurred_at': datetime.now(UTC).isoformat(),
-            'subject': rules_only.subject.model_dump(mode='json'),
-        }
-        await publish_owned_event(request, tenant_id=tenant, event_type=REVIEW_RULES_ONLY_V1, payload=payload)
+        payload = rules_only_event_payload(
+            reason=rules_only.reason,
+            review_class=rules_only.review_class,
+            request_id=rules_only.request_id,
+            subject=rules_only.subject,
+            policy_version=rules_only.policy_version,
+            heuristic_version=rules_only.heuristic_version,
+            model_config_version=rules_only.model_config_version,
+            outcome=rules_only.outcome,
+            triggered_categories=list(rules_only.triggered_categories),
+            occurred_at=datetime.now(UTC),
+        )
+        async with operation(request.app.state.aiuditor_persist):
+            await publish_owned_event(request, tenant_id=tenant, event_type=REVIEW_RULES_ONLY_V1, payload=payload)
     return verdict
 
 

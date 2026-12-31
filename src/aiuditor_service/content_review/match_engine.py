@@ -6,13 +6,52 @@ import unicodedata
 from typing import Any
 
 
-def normalize_text(text: str) -> str:
+def _fold_with_format_boundaries(text: str) -> str:
+    """NFKC + casefold, turning control/format characters into token boundaries."""
+
     folded = unicodedata.normalize('NFKC', text or '').casefold()
-    collapsed = ''.join(
-        ch if ch != '\n' and not unicodedata.category(ch).startswith('C') else ' '
+    return ''.join(
+        ch if not unicodedata.category(ch).startswith('C') else ' '
         for ch in folded
     )
+
+
+def normalize_text(text: str) -> str:
+    collapsed = _fold_with_format_boundaries(text).replace('\n', ' ')
     return re.sub(r'\s+', ' ', collapsed).strip()
+
+
+def normalize_text_preserve_lines(text: str) -> str:
+    """Normalize each line while keeping role and message boundaries."""
+
+    def normalize_line(line: str) -> str:
+        return re.sub(r'\s+', ' ', _fold_with_format_boundaries(line)).strip()
+
+    return '\n'.join(normalize_line(line) for line in (text or '').split('\n'))
+
+
+def normalize_text_compact(text: str) -> str:
+    """Normalize while removing format characters (defeats intra-token split evasion)."""
+
+    folded = unicodedata.normalize('NFKC', text or '').casefold()
+    collapsed = ''.join(ch for ch in folded if not unicodedata.category(ch).startswith('C'))
+    return re.sub(r'\s+', ' ', collapsed.replace('\n', ' ')).strip()
+
+
+def normalize_text_preserve_lines_compact(text: str) -> str:
+    def normalize_line(line: str) -> str:
+        folded = unicodedata.normalize('NFKC', line or '').casefold()
+        stripped = ''.join(ch for ch in folded if not unicodedata.category(ch).startswith('C'))
+        return re.sub(r'\s+', ' ', stripped).strip()
+
+    return '\n'.join(normalize_line(line) for line in (text or '').split('\n'))
+
+
+def match_variants(text: str, *, blocking: bool) -> tuple[str, ...]:
+    variants = [normalize_text(text), normalize_text_compact(text)]
+    if blocking:
+        variants += [re.sub(r"[^\w']+", " ", value.replace('_', ' ')).strip() for value in variants]
+    return tuple(dict.fromkeys(variants))
 
 
 def match_node(node: Any, blob: str) -> bool:

@@ -1,0 +1,163 @@
+{
+  "$defs": {
+    "ReviewRulesOnlySubjectWire": {
+      "additionalProperties": false,
+      "properties": {
+        "lease_id": {
+          "anyOf": [
+            {
+              "format": "uuid",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Lease Id"
+        },
+        "local_only": {
+          "default": false,
+          "title": "Local Only",
+          "type": "boolean"
+        },
+        "organization_id": {
+          "anyOf": [
+            {
+              "format": "uuid",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Organization Id"
+        },
+        "task_id": {
+          "anyOf": [
+            {
+              "format": "uuid",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Task Id"
+        },
+        "tenant_id": {
+          "format": "uuid",
+          "title": "Tenant Id",
+          "type": "string"
+        },
+        "user_id": {
+          "anyOf": [
+            {
+              "format": "uuid",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "User Id"
+        }
+      },
+      "required": [
+        "tenant_id"
+      ],
+      "title": "ReviewRulesOnlySubjectWire",
+      "type": "object"
+    },
+    "RulesOnlyOutcome": {
+      "enum": [
+        "deny",
+        "allow_flagged"
+      ],
+      "title": "RulesOnlyOutcome",
+      "type": "string"
+    }
+  },
+  "$id": "urn:controlplane:event:aiuditor.review.rules_only.v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "heuristic_version": {
+      "maxLength": 128,
+      "minLength": 1,
+      "title": "Heuristic Version",
+      "type": "string"
+    },
+    "model_config_version": {
+      "maxLength": 128,
+      "minLength": 1,
+      "title": "Model Config Version",
+      "type": "string"
+    },
+    "occurred_at": {
+      "maxLength": 64,
+      "minLength": 1,
+      "title": "Occurred At",
+      "type": "string"
+    },
+    "outcome": {
+      "$ref": "#/$defs/RulesOnlyOutcome"
+    },
+    "policy_version": {
+      "maxLength": 128,
+      "minLength": 1,
+      "title": "Policy Version",
+      "type": "string"
+    },
+    "reason": {
+      "maxLength": 256,
+      "minLength": 1,
+      "title": "Reason",
+      "type": "string"
+    },
+    "request_id": {
+      "format": "uuid",
+      "title": "Request Id",
+      "type": "string"
+    },
+    "review_class": {
+      "enum": [
+        "aiuditor.review",
+        "aiuditor.internal_evaluation"
+      ],
+      "title": "Review Class",
+      "type": "string"
+    },
+    "subject": {
+      "$ref": "#/$defs/ReviewRulesOnlySubjectWire"
+    },
+    "triggered_categories": {
+      "items": {
+        "maxLength": 128,
+        "minLength": 1,
+        "type": "string"
+      },
+      "title": "Triggered Categories",
+      "type": "array"
+    }
+  },
+  "required": [
+    "reason",
+    "review_class",
+    "request_id",
+    "policy_version",
+    "heuristic_version",
+    "model_config_version",
+    "outcome",
+    "triggered_categories",
+    "occurred_at",
+    "subject"
+  ],
+  "type": "object",
+  "x-event-type": "aiuditor.review.rules_only.v1",
+  "x-owner": "aiuditor",
+  "x-topic": "controlplane.events.v1"
+}

@@ -99,6 +99,7 @@ class ReviewEnvelope(BaseModel):
     event: Literal['review', 'upstream_refusal'] = 'review'
     purpose: Literal['renter', 'ir', 'service'] = 'renter'
     connection_id: uuid.UUID | None = None
+    lease_id: uuid.UUID | None = None
     request: ReviewedRequest
     routing: Routing
     candidates: list[Candidate] = Field(min_length=1, max_length=128)

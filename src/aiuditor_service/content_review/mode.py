@@ -36,10 +36,51 @@ def review_class_for_mode(mode: ContentReviewMode | None = None) -> str:
     return 'aiuditor.review'
 
 
-def review_deadline_seconds() -> float:
-    raw = (os.environ.get('AIUDITOR_REVIEW_DEADLINE_SECONDS') or '4').strip()
+CONDUCTOR_REVIEW_TIMEOUT_ENV = 'AIUDITOR_CONDUCTOR_REVIEW_TIMEOUT_SECONDS'
+REVIEW_DEADLINE_ENV = 'AIUDITOR_REVIEW_DEADLINE_SECONDS'
+_DEFAULT_CONDUCTOR_TIMEOUT_SECONDS = 6.0
+_DEFAULT_REVIEW_DEADLINE_SECONDS = 4.0
+_REVIEW_DEADLINE_MARGIN_SECONDS = 1.0
+
+
+def conductor_review_timeout_seconds() -> float:
+    raw = (os.environ.get(CONDUCTOR_REVIEW_TIMEOUT_ENV) or str(_DEFAULT_CONDUCTOR_TIMEOUT_SECONDS)).strip()
     try:
         value = float(raw)
     except ValueError:
-        value = 4.0
-    return max(1.0, min(value, 30.0))
+        value = _DEFAULT_CONDUCTOR_TIMEOUT_SECONDS
+    return max(2.0, min(value, 30.0))
+
+
+def review_deadline_cap_seconds() -> float:
+    return max(1.0, conductor_review_timeout_seconds() - _REVIEW_DEADLINE_MARGIN_SECONDS)
+
+
+def review_deadline_seconds() -> float:
+    raw = (os.environ.get(REVIEW_DEADLINE_ENV) or str(_DEFAULT_REVIEW_DEADLINE_SECONDS)).strip()
+    try:
+        value = float(raw)
+    except ValueError:
+        value = _DEFAULT_REVIEW_DEADLINE_SECONDS
+    return max(1.0, min(value, review_deadline_cap_seconds()))
+
+
+def validate_review_deadline_config() -> None:
+    """Fail fast when the review deadline cannot fit inside Conductor's synchronous budget."""
+
+    raw = (os.environ.get(REVIEW_DEADLINE_ENV) or '').strip()
+    if not raw:
+        return
+    try:
+        requested = float(raw)
+    except ValueError:
+        raise ValueError(
+            f'{REVIEW_DEADLINE_ENV} must be a number of seconds (got {raw!r})'
+        ) from None
+    cap = review_deadline_cap_seconds()
+    if requested > cap:
+        raise ValueError(
+            f'{REVIEW_DEADLINE_ENV}={requested} exceeds the Conductor budget; use at most {cap} '
+            f'(Conductor timeout {conductor_review_timeout_seconds()}s minus '
+            f'{_REVIEW_DEADLINE_MARGIN_SECONDS}s for verdict serialization)'
+        )

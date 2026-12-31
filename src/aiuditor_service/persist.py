@@ -301,7 +301,9 @@ class PersistSession(Protocol):
 
     def load_rows(self, table: str, tenant_id: uuid.UUID) -> dict[str, dict[str, Any]]: ...
 
-    def get_content_review(self, tenant_id: uuid.UUID, cache_key: str) -> dict[str, Any] | None: ...
+    def get_content_review(self, tenant_id: uuid.UUID, cache_key: str) -> dict[str, Any] | None:
+        """Return cached content review metadata for ``cache_key``, or ``None`` if missing."""
+        raise NotImplementedError
 
     def upsert_content_review(
         self,
@@ -310,7 +312,9 @@ class PersistSession(Protocol):
         request_id: uuid.UUID,
         expires_at: object,
         record: dict[str, Any],
-    ) -> None: ...
+    ) -> None:
+        """Store or replace cached content review metadata for ``cache_key``."""
+        raise NotImplementedError
 
     def replace_parent_snapshot(self, tenant_id, parent_id, exported_at, snapshot_sha256, rows): ...
 
@@ -341,8 +345,40 @@ class MemoryPersistSession:
         self._content_reviews: dict[tuple[str, str], dict[str, Any]] = {}
 
     def get_content_review(self, tenant_id: uuid.UUID, cache_key: str) -> dict[str, Any] | None:
+        from datetime import UTC, datetime
+
+        self.purge_expired_content_reviews(tenant_id)
         with self._parent_lock:
-            return self._content_reviews.get((str(tenant_id), cache_key))
+            row = self._content_reviews.get((str(tenant_id), cache_key))
+            if row is None:
+                return None
+            expires = row['expires_at']
+            if expires.tzinfo is None:
+                expires = expires.replace(tzinfo=UTC)
+            if expires <= datetime.now(UTC):
+                return None
+            return row
+
+    def purge_expired_content_reviews(
+        self,
+        tenant_id: uuid.UUID,
+        *,
+        session=None,
+        limit: int = 32,
+    ) -> None:
+        from datetime import UTC, datetime
+
+        _ = session
+        now = datetime.now(UTC)
+        bounded = max(1, min(limit, 256))
+        with self._parent_lock:
+            expired_keys = [
+                key
+                for key, row in self._content_reviews.items()
+                if key[0] == str(tenant_id) and row['expires_at'] <= now
+            ][:bounded]
+            for key in expired_keys:
+                self._content_reviews.pop(key, None)
 
     def upsert_content_review(
         self,
@@ -352,11 +388,21 @@ class MemoryPersistSession:
         expires_at: object,
         record: dict[str, Any],
     ) -> None:
+        from datetime import UTC, datetime
+
+        self.purge_expired_content_reviews(tenant_id)
+        expiry = expires_at
+        if not isinstance(expiry, datetime):
+            expiry = datetime.fromisoformat(str(expiry).replace('Z', '+00:00'))
+        if expiry.tzinfo is None:
+            expiry = expiry.replace(tzinfo=UTC)
+        payload = dict(record)
+        payload.pop('expires_at', None)
         with self._parent_lock:
             self._content_reviews[(str(tenant_id), cache_key)] = {
+                **payload,
                 'request_id': str(request_id),
-                'expires_at': expires_at,
-                **record,
+                'expires_at': expiry,
             }
 
     def consume_approval(self, tenant_id, approval_id, now):
@@ -680,7 +726,7 @@ class SqlPersistSession:
                 text("SELECT set_config('app.current_tenant_id', :tid, true)"),
                 {"tid": str(tenant_id)},
             )
-            session.merge(model(**row_data))
+            _ = session.merge(model(**row_data))
 
     def consume_approval(self, tenant_id, approval_id, now):
         """One conditional database write grants at most one caller authority."""
@@ -806,33 +852,44 @@ class SqlPersistSession:
         except Exception as exc:
             raise PersistUnavailable('Parent snapshot persistence unavailable') from exc
 
-    def get_content_review(self, tenant_id: uuid.UUID, cache_key: str) -> dict[str, Any] | None:
+    def _content_review_row(
+        self,
+        session,
+        tenant_id: uuid.UUID,
+        cache_key: str,
+    ) -> dict[str, Any] | None:
         from datetime import UTC, datetime
 
         from sqlalchemy import text
 
         from aiuditor_service.models import AiuditorContentReview
 
+        session.execute(
+            text("SELECT set_config('app.current_tenant_id', :tid, true)"),
+            {"tid": str(tenant_id)},
+        )
+        row = session.get(AiuditorContentReview, (tenant_id, cache_key))
+        if row is None:
+            return None
+        expires = row.expires_at
+        if expires.tzinfo is None:
+            expires = expires.replace(tzinfo=UTC)
+        if expires <= datetime.now(UTC):
+            return None
+        record = dict(row.record)
+        record.setdefault('body_key', cache_key)
+        record['request_id'] = row.request_id
+        record['upstream_request_id'] = row.request_id
+        record['expires_at'] = expires
+        return record
+
+    def get_content_review(self, tenant_id: uuid.UUID, cache_key: str) -> dict[str, Any] | None:
         try:
+            session = _SCOPE.get()
+            if session is not None:
+                return self._content_review_row(session, tenant_id, cache_key)
             with self._session_factory() as session:
-                session.execute(
-                    text("SELECT set_config('app.current_tenant_id', :tid, true)"),
-                    {"tid": str(tenant_id)},
-                )
-                row = session.get(AiuditorContentReview, (tenant_id, cache_key))
-                if row is None:
-                    return None
-                expires = row.expires_at
-                if expires.tzinfo is None:
-                    expires = expires.replace(tzinfo=UTC)
-                if expires <= datetime.now(UTC):
-                    return None
-                record = dict(row.record)
-                record.setdefault('body_key', cache_key)
-                record['request_id'] = row.request_id
-                record['upstream_request_id'] = row.request_id
-                record['expires_at'] = expires
-                return record
+                return self._content_review_row(session, tenant_id, cache_key)
         except Exception as exc:
             raise PersistUnavailable(PERSIST_UNAVAILABLE) from exc
 
@@ -845,24 +902,78 @@ class SqlPersistSession:
         record: dict[str, Any],
     ) -> None:
         from sqlalchemy import text
+        from sqlalchemy.dialects.postgresql import insert
 
         from aiuditor_service.models import AiuditorContentReview
 
+        values = {
+            'tenant_id': tenant_id,
+            'cache_key': cache_key,
+            'request_id': request_id,
+            'expires_at': expires_at,
+            'record': record,
+        }
         try:
-            with self.write_session() as session:
-                session.execute(
+            def write(sess) -> None:
+                sess.execute(
                     text("SELECT set_config('app.current_tenant_id', :tid, true)"),
                     {"tid": str(tenant_id)},
                 )
-                _ = session.merge(
-                    AiuditorContentReview(
-                        tenant_id=tenant_id,
-                        cache_key=cache_key,
-                        request_id=request_id,
-                        expires_at=expires_at,
-                        record=record,
-                    )
+                stmt = insert(AiuditorContentReview).values(**values)
+                stmt = stmt.on_conflict_do_update(
+                    index_elements=[AiuditorContentReview.tenant_id, AiuditorContentReview.cache_key],
+                    set_={
+                        'request_id': stmt.excluded.request_id,
+                        'expires_at': stmt.excluded.expires_at,
+                        'record': stmt.excluded.record,
+                    },
                 )
+                sess.execute(stmt)
+                self.purge_expired_content_reviews(tenant_id, session=sess)
+
+            with self.write_session() as scoped:
+                write(scoped)
+        except Exception as exc:
+            raise PersistUnavailable(PERSIST_UNAVAILABLE) from exc
+
+    def purge_expired_content_reviews(
+        self,
+        tenant_id: uuid.UUID,
+        *,
+        session=None,
+        limit: int = 32,
+    ) -> None:
+        from datetime import UTC, datetime
+
+        from sqlalchemy import text
+
+        bounded = max(1, min(limit, 256))
+
+        def purge(sess) -> None:
+            sess.execute(
+                text("SELECT set_config('app.current_tenant_id', :tid, true)"),
+                {"tid": str(tenant_id)},
+            )
+            sess.execute(
+                text(
+                    """
+                    DELETE FROM aiuditor_content_reviews
+                    WHERE ctid IN (
+                        SELECT ctid FROM aiuditor_content_reviews
+                        WHERE expires_at < :now
+                        LIMIT :limit
+                    )
+                    """
+                ),
+                {'now': datetime.now(UTC), 'limit': bounded},
+            )
+
+        if session is not None:
+            purge(session)
+            return
+        try:
+            with self.write_session() as scoped:
+                purge(scoped)
         except Exception as exc:
             raise PersistUnavailable(PERSIST_UNAVAILABLE) from exc
 

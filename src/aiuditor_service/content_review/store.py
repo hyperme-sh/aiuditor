@@ -25,6 +25,7 @@ def body_cache_key(
     heuristic_version: str,
     prompt_version: str,
     model_config_version: str,
+    heuristic_sensitivity: int,
 ) -> str:
     canonical = json.dumps(body, sort_keys=True, separators=(',', ':'))
     digest = hashlib.sha256(
@@ -39,6 +40,7 @@ def body_cache_key(
                 heuristic_version,
                 prompt_version,
                 model_config_version,
+                f'sensitivity:{heuristic_sensitivity}',
             ],
             separators=(',', ':'),
         ).encode(),
@@ -86,7 +88,12 @@ class ContentReviewStore:
         saver = getattr(self.persist, 'upsert_content_review', None)
         if saver is None:
             return
-        saver(tenant_id, row.body_key, row.upstream_request_id, row.expires_at, row.model_dump(mode='json'))
+        purger = getattr(self.persist, 'purge_expired_content_reviews', None)
+        if purger is not None:
+            purger(tenant_id)
+        payload = row.model_dump(mode='json')
+        payload.pop('expires_at', None)
+        saver(tenant_id, row.body_key, row.upstream_request_id, row.expires_at, payload)
 
     def evict_expired(self, *, now: datetime | None = None) -> None:
         stamp = now or datetime.now(UTC)
@@ -110,6 +117,7 @@ class ContentReviewStore:
             return row
 
     def put(self, tenant_id: uuid.UUID, row: StoredContentReview) -> StoredContentReview:
+        self.evict_expired()
         key = self._bucket_key(tenant_id, row.body_key)
         with self._thread_lock:
             self._memory[key] = row
@@ -117,7 +125,11 @@ class ContentReviewStore:
         return row
 
     async def begin_upstream(
-        self, tenant_id: uuid.UUID, body_key: str
+        self,
+        tenant_id: uuid.UUID,
+        body_key: str,
+        *,
+        triggered_categories: set[str] | None = None,
     ) -> tuple[StoredContentReview | None, uuid.UUID | None, threading.Event | None]:
         """Return cached row, or upstream_request_id + waiter event for followers."""
 
@@ -128,7 +140,11 @@ class ContentReviewStore:
                 cached = self._load_persisted(tenant_id, body_key)
                 if cached is not None:
                     self._memory[key] = cached
-            if cached is not None and not self._expired(cached, datetime.now(UTC)):
+            if (
+                cached is not None
+                and not self._expired(cached, datetime.now(UTC))
+                and (not triggered_categories or self.cache_covers_triggered(cached, triggered_categories))
+            ):
                 return cached, None, None
             inflight = self._inflight.get(key)
             if inflight is None:
@@ -141,12 +157,14 @@ class ContentReviewStore:
         loop = asyncio.get_running_loop()
         return await loop.run_in_executor(None, lambda: event.wait(timeout))
 
-    def finish_upstream(self, tenant_id: uuid.UUID, body_key: str) -> None:
+    def finish_upstream(self, tenant_id: uuid.UUID, body_key: str, owner: uuid.UUID) -> None:
         key = self._bucket_key(tenant_id, body_key)
         with self._thread_lock:
-            inflight = self._inflight.pop(key, None)
-        if inflight is not None:
-            inflight.event.set()
+            inflight = self._inflight.get(key)
+            if inflight is None or inflight.upstream_request_id != owner:
+                return
+            del self._inflight[key]
+        inflight.event.set()
 
     def store_model_response(
         self,
@@ -177,8 +195,14 @@ class ContentReviewStore:
             model_config_version=model_config_version,
         )
         self.put(tenant_id, row)
-        self.finish_upstream(tenant_id, body_key)
         return row
+
+    @staticmethod
+    def cache_covers_triggered(stored: StoredContentReview, triggered_categories: set[str]) -> bool:
+        if stored.status != 'decided' or not stored.findings or not triggered_categories:
+            return False
+        covered = {finding.category for finding in stored.findings}
+        return triggered_categories.issubset(covered)
 
     def findings_for_replay(
         self,
@@ -188,6 +212,6 @@ class ContentReviewStore:
         triggered_categories: set[str],
         stored: StoredContentReview,
     ) -> list[ReviewFinding]:
-        if stored.status == 'decided' and stored.findings:
-            return [finding for finding in stored.findings if finding.category in triggered_categories]
-        return []
+        if not self.cache_covers_triggered(stored, triggered_categories):
+            return []
+        return [finding for finding in stored.findings if finding.category in triggered_categories]

@@ -21,6 +21,7 @@ from aiuditor_service.content_review.explanations import (
     SELF_HARM_DENY_REASON,
     flag_for_category,
 )
+from aiuditor_service.content_review.flag_ids import deterministic_flag_id
 from aiuditor_service.content_review.heuristics import (
     HeuristicPack,
     bundled_pack,
@@ -36,7 +37,7 @@ from aiuditor_service.content_review.mode import (
     review_deadline_seconds,
 )
 from aiuditor_service.content_review.store import ContentReviewStore, body_cache_key
-from aiuditor_service.content_review.text import extract_text, message_segments
+from aiuditor_service.content_review.text import extract_text, review_input_segments
 from aiuditor_service.routing_contracts import ReviewEnvelope, ReviewFlag, ReviewVerdict
 
 logger = logging.getLogger(__name__)
@@ -51,6 +52,75 @@ def _model_config_version() -> str:
 
 def _policy_version(policy_id: uuid.UUID | None) -> str:
     return f'policy:{policy_id}' if policy_id else 'policy:none'
+
+
+def content_review_scope_key(
+    *,
+    tenant_id: uuid.UUID,
+    envelope: ReviewEnvelope,
+    policy_id: uuid.UUID | None,
+    pack: HeuristicPack | None = None,
+    user_id: uuid.UUID | None = None,
+    heuristic_sensitivity: int = 0,
+) -> str:
+    resolved_pack = pack or bundled_pack()
+    heuristic_version, _match_version = version_strings(resolved_pack)
+    return body_cache_key(
+        tenant_id=tenant_id,
+        user_id=user_id,
+        protocol=envelope.request.protocol,
+        body=envelope.request.body,
+        locality=envelope.routing.locality,
+        policy_version=_policy_version(policy_id),
+        heuristic_version=heuristic_version,
+        prompt_version=PROMPT_VERSION,
+        model_config_version=_model_config_version(),
+        heuristic_sensitivity=heuristic_sensitivity,
+    )
+
+
+def _rule_ids_from_signals(signals: list[TriggeredSignal]) -> dict[str, str]:
+    rule_ids: dict[str, str] = {}
+    for signal in sorted(signals, key=lambda item: (item.category, item.rule_id)):
+        rule_ids.setdefault(signal.category, signal.rule_id)
+    return rule_ids
+
+
+def review_flag(
+    *,
+    scope_key: str,
+    category: str,
+    rule_id: str,
+) -> ReviewFlag | None:
+    meta = flag_for_category(category)
+    if meta is None:
+        return None
+    severity, explanation = meta
+    return ReviewFlag(
+        flag_id=deterministic_flag_id(scope_key=scope_key, category=category, rule_id=rule_id),
+        category=category,
+        severity=severity,  # type: ignore[arg-type]
+        explanation=explanation,
+    )
+
+
+def flags_from_categories(
+    categories: set[str],
+    *,
+    scope_key: str,
+    rule_ids: dict[str, str] | None = None,
+) -> list[ReviewFlag]:
+    resolved_rule_ids = rule_ids or {}
+    flags: list[ReviewFlag] = []
+    for category in sorted(categories):
+        flag = review_flag(
+            scope_key=scope_key,
+            category=category,
+            rule_id=resolved_rule_ids.get(category, 'reviewer'),
+        )
+        if flag is not None:
+            flags.append(flag)
+    return flags
 
 
 def _blocking_categories(pack: HeuristicPack) -> frozenset[str]:
@@ -69,24 +139,6 @@ def _flag_categories(pack: HeuristicPack) -> frozenset[str]:
     )
 
 
-def flags_from_categories(categories: set[str]) -> list[ReviewFlag]:
-    flags: list[ReviewFlag] = []
-    for category in sorted(categories):
-        meta = flag_for_category(category)
-        if meta is None:
-            continue
-        severity, explanation = meta
-        flags.append(
-            ReviewFlag(
-                flag_id=uuid.uuid4(),
-                category=category,
-                severity=severity,  # type: ignore[arg-type]
-                explanation=explanation,
-            )
-        )
-    return flags
-
-
 def merge_flags(*groups: list[ReviewFlag] | None) -> list[ReviewFlag]:
     seen: set[str] = set()
     merged: list[ReviewFlag] = []
@@ -101,11 +153,26 @@ def merge_flags(*groups: list[ReviewFlag] | None) -> list[ReviewFlag]:
     return merged
 
 
-def _review_input(triggered: list[TriggeredSignal], body: dict) -> dict:
-    return {
-        'triggered': [signal.model_dump() for signal in triggered],
-        'segments': message_segments(body),
-    }
+def _review_input(
+    triggered: list[TriggeredSignal],
+    body: dict,
+    *,
+    pack: HeuristicPack,
+    full_text: str,
+) -> tuple[dict, set[str]]:
+    segments, clearable_categories = review_input_segments(
+        body,
+        triggered=triggered,
+        pack=pack,
+        full_text=full_text,
+    )
+    return (
+        {
+            'triggered': [signal.model_dump() for signal in triggered],
+            'segments': segments,
+        },
+        clearable_categories,
+    )
 
 
 def _categories_from_findings(findings: list[ReviewFinding], decision: str) -> set[str]:
@@ -259,6 +326,16 @@ async def apply_content_review(
     except ValueError:
         heuristic = filter_text_on_failure(text, state.pack)
 
+    scope_key = content_review_scope_key(
+        tenant_id=tenant_id,
+        envelope=envelope,
+        policy_id=policy_id,
+        pack=state.pack,
+        user_id=user_id,
+        heuristic_sensitivity=heuristic.sensitivity,
+    )
+    rule_ids = _rule_ids_from_signals(heuristic.triggered)
+
     if heuristic.action == 'block':
         if enabled:
             return (
@@ -271,7 +348,11 @@ async def apply_content_review(
             )
         return customer, None
 
-    heuristic_flags = flags_from_categories({signal.category for signal in heuristic.triggered})
+    heuristic_flags = flags_from_categories(
+        {signal.category for signal in heuristic.triggered},
+        scope_key=scope_key,
+        rule_ids=rule_ids,
+    )
     combined_rule_flags = merge_flags(rule_flags, heuristic_flags)
 
     if heuristic.action != 'escalate':
@@ -285,21 +366,11 @@ async def apply_content_review(
     prompt_version = PROMPT_VERSION
     model_version = _model_config_version()
     locality = envelope.routing.locality
-    body_key = body_cache_key(
-        tenant_id=tenant_id,
-        user_id=user_id,
-        protocol=envelope.request.protocol,
-        body=envelope.request.body,
-        locality=locality,
-        policy_version=policy_version,
-        heuristic_version=heuristic_version,
-        prompt_version=prompt_version,
-        model_config_version=model_version,
-    )
+    body_key = scope_key
 
     subject = ReviewSubject(
         tenant_id=tenant_id,
-        lease_id=envelope.connection_id,
+        lease_id=envelope.lease_id,
         user_id=user_id,
         local_only=locality == 'local',
     )
@@ -307,8 +378,13 @@ async def apply_content_review(
     triggered_categories = {signal.category for signal in heuristic.triggered}
     findings: list[ReviewFinding] = []
     ai_response: AiServiceReviewResponse | None = None
+    reviewer_clearable: set[str] | None = None
 
-    cached, leader_upstream, peer_event = await state.store.begin_upstream(tenant_id, body_key)
+    cached, leader_upstream, peer_event = await state.store.begin_upstream(
+        tenant_id,
+        body_key,
+        triggered_categories=triggered_categories,
+    )
     if cached is not None:
         findings = state.store.findings_for_replay(
             tenant_id=tenant_id,
@@ -316,8 +392,6 @@ async def apply_content_review(
             triggered_categories=triggered_categories,
             stored=cached,
         )
-        if not findings and cached.status == 'decided':
-            findings = [f for f in cached.findings if f.category in triggered_categories]
     elif peer_event is not None:
         await state.store.wait_for_peer(peer_event, timeout=deadline_secs)
         cached = state.store.read(tenant_id, body_key)
@@ -328,8 +402,15 @@ async def apply_content_review(
                 triggered_categories=triggered_categories,
                 stored=cached,
             )
-            if not findings and cached.status == 'decided':
-                findings = [f for f in cached.findings if f.category in triggered_categories]
+            if not findings and triggered_categories and (
+                cached.status in {'unavailable', 'refused'}
+                or (cached.status == 'decided' and not cached.findings)
+            ):
+                ai_response = AiServiceReviewResponse(
+                    request_id=cached.upstream_request_id,
+                    status='unavailable',
+                    reason='peer review finished without replayable findings',
+                )
         else:
             ai_response = AiServiceReviewResponse(
                 request_id=uuid.uuid4(),
@@ -338,81 +419,88 @@ async def apply_content_review(
             )
     elif state.caller is not None and leader_upstream is not None:
         leader_upstream_id = leader_upstream
-        deadline = datetime.now(UTC) + timedelta(seconds=deadline_secs)
         try:
-            ai_response = await state.caller.review(
-                request_id=leader_upstream_id,
-                review_class=review_class,
-                subject=subject,
-                review_input=_review_input(heuristic.triggered, envelope.request.body),
-                prompt_version=prompt_version,
-                deadline_at=deadline,
-                tenant_id=tenant_id,
+            deadline = datetime.now(UTC) + timedelta(seconds=deadline_secs)
+            review_input, reviewer_clearable = _review_input(
+                heuristic.triggered,
+                envelope.request.body,
+                pack=state.pack,
+                full_text=text,
             )
-        except Exception:
-            logger.info('content_review ai-service failure')
-            ai_response = AiServiceReviewResponse(
-                request_id=leader_upstream_id,
-                status='unavailable',
-                reason='ai-service unreachable',
-            )
-        if ai_response.status == 'deterministic_only':
-            state.store.finish_upstream(tenant_id, body_key)
-            rules_verdict, rules_outcome = _rules_only_verdict(
-                heuristic=heuristic,
-                triggered_categories=triggered_categories,
-                state=state,
-                enabled=enabled,
-                customer=customer,
-                assessed=assessed,
-                combined_rule_flags=combined_rule_flags,
-            )
-            notice = _rules_only_notice(
-                reason=ai_response.reason or 'deterministic_only',
-                review_class=review_class,
-                request_id=leader_upstream_id,
-                subject=subject,
-                policy_version=policy_version,
-                heuristic_version=heuristic_version,
-                model_config_version=model_version,
-                outcome=rules_outcome,
-                triggered_categories=triggered_categories,
-            )
-            return rules_verdict, notice
-        if ai_response.result is not None:
-            finding_cats = {finding.category for finding in ai_response.result.findings}
-            if not triggered_categories.issubset(finding_cats):
+            try:
+                ai_response = await state.caller.review(
+                    request_id=leader_upstream_id,
+                    review_class=review_class,
+                    subject=subject,
+                    review_input=review_input,
+                    prompt_version=prompt_version,
+                    deadline_at=deadline,
+                    tenant_id=tenant_id,
+                )
+            except Exception:
+                logger.info('content_review ai-service failure')
                 ai_response = AiServiceReviewResponse(
                     request_id=leader_upstream_id,
                     status='unavailable',
-                    reason='reviewer returned incomplete findings',
+                    reason='ai-service unreachable',
                 )
-            else:
-                state.store.store_model_response(
-                    tenant_id=tenant_id,
-                    body_key=body_key,
-                    upstream_request_id=leader_upstream_id,
-                    response=ai_response,
+            if ai_response.status == 'deterministic_only':
+                rules_verdict, rules_outcome = _rules_only_verdict(
+                    heuristic=heuristic,
+                    triggered_categories=triggered_categories,
+                    state=state,
+                    enabled=enabled,
+                    customer=customer,
+                    assessed=assessed,
+                    combined_rule_flags=combined_rule_flags,
+                )
+                notice = _rules_only_notice(
+                    reason=ai_response.reason or 'deterministic_only',
+                    review_class=review_class,
+                    request_id=leader_upstream_id,
+                    subject=subject,
                     policy_version=policy_version,
                     heuristic_version=heuristic_version,
-                    prompt_version=prompt_version,
                     model_config_version=model_version,
+                    outcome=rules_outcome,
+                    triggered_categories=triggered_categories,
                 )
-                findings = [f for f in ai_response.result.findings if f.category in triggered_categories]
-        elif ai_response.status == 'decided':
-            cached = state.store.read(tenant_id, body_key)
-            if cached is not None and cached.findings:
-                findings = [f for f in cached.findings if f.category in triggered_categories]
-            else:
-                ai_response = AiServiceReviewResponse(
-                    request_id=leader_upstream_id,
-                    status='unavailable',
-                    reason='reviewer replay missing cached findings',
-                )
-        else:
-            state.store.finish_upstream(tenant_id, body_key)
+                return rules_verdict, notice
+            if ai_response.result is not None:
+                finding_cats = {finding.category for finding in ai_response.result.findings}
+                if not triggered_categories.issubset(finding_cats):
+                    ai_response = AiServiceReviewResponse(
+                        request_id=leader_upstream_id,
+                        status='unavailable',
+                        reason='reviewer returned incomplete findings',
+                    )
+                else:
+                    state.store.store_model_response(
+                        tenant_id=tenant_id,
+                        body_key=body_key,
+                        upstream_request_id=leader_upstream_id,
+                        response=ai_response,
+                        policy_version=policy_version,
+                        heuristic_version=heuristic_version,
+                        prompt_version=prompt_version,
+                        model_config_version=model_version,
+                    )
+                    findings = [f for f in ai_response.result.findings if f.category in triggered_categories]
+            elif ai_response.status == 'decided':
+                cached = state.store.read(tenant_id, body_key)
+                if cached is not None and cached.findings:
+                    findings = [f for f in cached.findings if f.category in triggered_categories]
+                else:
+                    ai_response = AiServiceReviewResponse(
+                        request_id=leader_upstream_id,
+                        status='unavailable',
+                        reason='reviewer replay missing cached findings',
+                    )
+        finally:
+            state.store.finish_upstream(tenant_id, body_key, leader_upstream_id)
     else:
-        state.store.finish_upstream(tenant_id, body_key)
+        if leader_upstream is not None:
+            state.store.finish_upstream(tenant_id, body_key, leader_upstream)
         rules_verdict, rules_outcome = _rules_only_verdict(
             heuristic=heuristic,
             triggered_categories=triggered_categories,
@@ -425,7 +513,7 @@ async def apply_content_review(
         notice = _rules_only_notice(
             reason='no_qualifying_reviewer',
             review_class=review_class,
-            request_id=uuid.uuid4(),
+            request_id=leader_upstream if leader_upstream is not None else uuid.uuid4(),
             subject=subject,
             policy_version=policy_version,
             heuristic_version=heuristic_version,
@@ -435,7 +523,17 @@ async def apply_content_review(
         )
         return rules_verdict, notice
 
+    if reviewer_clearable is None and triggered_categories:
+        _, reviewer_clearable = _review_input(
+            heuristic.triggered,
+            envelope.request.body,
+            pack=state.pack,
+            full_text=text,
+        )
+
     cleared = _categories_from_findings(findings, 'clear')
+    if reviewer_clearable is not None:
+        cleared &= reviewer_clearable
     combined_rule_flags = [flag for flag in combined_rule_flags if flag.category not in cleared]
     if assessed.flags:
         assessed.flags = [flag for flag in assessed.flags if flag.category not in cleared]
@@ -444,13 +542,15 @@ async def apply_content_review(
     unclear = triggered_categories - cleared - blocked - flagged
 
     deny_reason: str | None = None
-    if 'self_harm' in blocked:
+    unresolved = unclear & state._blocking
+    if 'self_harm' in blocked or 'self_harm' in unresolved:
         deny_reason = SELF_HARM_DENY_REASON
     elif blocked:
         deny_reason = 'Content review blocked this request'
+    elif unresolved:
+        deny_reason = RETRYABLE_REVIEW_REASON
 
     if ai_response is not None and ai_response.status in {'unavailable', 'refused'}:
-        state.store.finish_upstream(tenant_id, body_key)
         if triggered_categories & state._blocking:
             deny_reason = (
                 SELF_HARM_DENY_REASON
@@ -461,7 +561,7 @@ async def apply_content_review(
             flagged |= triggered_categories & (state._blocking | state._flagging)
 
     flagged |= unclear & state._flagging
-    model_flags = flags_from_categories(flagged)
+    model_flags = flags_from_categories(flagged, scope_key=scope_key, rule_ids=rule_ids)
 
     if deny_reason is not None:
         if enabled:

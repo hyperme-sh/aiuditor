@@ -50,7 +50,7 @@ Blocking reviewer categories that cannot complete (unavailable / incomplete) yie
 
 ## Events
 
-`aiuditor.review.rules_only.v1` carries `reason`, `review_class`, `request_id`, version fields, `outcome` (`deny` or `allow_flagged`), category identifiers in `triggered_categories`, and opaque `subject` identifiers—never prompt text.
+`aiuditor.review.rules_only.v1` carries `reason`, `review_class`, `request_id`, version fields, `outcome` (`deny` or `allow_flagged`), category identifiers in `triggered_categories`, and opaque `subject` identifiers—never prompt text. Wire validation uses the controlplane-events v0.1.13 schema bundled with AIuditor. The installed wheel, API and Core all use controlplane-events v0.1.2 without metadata overrides.
 
 ## Enterprise policy context (optional)
 
@@ -67,4 +67,28 @@ When the deployment sets `AIUDITOR_ENTERPRISE_CONTEXT`, trusted callers may atta
 
 ## Conductor compatibility
 
-Production Conductor decodes verdicts with `DisallowUnknownFields` and uses a five-second timeout. With content review **off**, responses omit `flags`. With **enabled**, Conductor #156 must accept `flags` before rollout. Routing semantics (`allow`, `deny`, `reroute`, `route`) are unchanged when Conductor ignores unknown fields.
+[hyperme-sh/conductor#157](https://github.com/hyperme-sh/conductor/pull/157) landed on Conductor
+`main` (`5f955b3f`): production Conductor accepts review `flags` and ignores unknown
+verdict fields. Deploy that Conductor version or newer before setting
+`AIUDITOR_CONTENT_REVIEW_MODE` to `enabled`. Conductor does not populate `lease_id`
+on `ReviewEnvelope`; AIuditor keeps the field optional. Production Conductor uses a
+synchronous review budget (six seconds by default). AIuditor caps
+`AIUDITOR_REVIEW_DEADLINE_SECONDS` below that budget minus one second for verdict
+serialization; startup rejects larger values. With content review **off**, responses
+omit `flags`. Routing semantics (`allow`, `deny`, `reroute`, `route`) are unchanged.
+
+When reviewer input is truncated, a single trigger window cannot clear a category with additional matches outside that window. Reporting and detection requests are assessed separately from unrelated sentences while explicit follow-up requests for the material still block.
+
+Reviewer I/O runs outside the owner transaction. Rules-only notices open a short transaction for outbox publication. The CSAM matcher recognizes both the acronym and its expanded form.
+
+Cache reads and writes use the synchronous owner session when scoped, otherwise a short-lived synchronous session. They never borrow the async request session.
+
+Named material terms accept punctuation between words while retaining original offsets for reporting context.
+
+Blocking reviewer categories also check punctuation-separated words alongside original and compact text.
+
+Repeated triggers fully visible in the initial reviewer segments remain eligible for clearance. Only the current upstream request can release its single-flight reservation.
+
+In enabled mode, an unresolved blocking category denies the request even when the model returns a clear for incomplete context. Follow-up material references include demonstratives.
+
+Reviewer coverage uses the same normalized variants as detection, with supplemental excerpts anchored in the original normalized text.

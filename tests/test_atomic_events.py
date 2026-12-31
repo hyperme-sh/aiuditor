@@ -344,3 +344,18 @@ async def test_auditor_ticket_retries_existing_issuance_after_outbox_failure(mon
     bound=store.get(tenant,row.id)
     assert bound.lease_id==recovered.lease_id and bound.pending_auditor_grant is None
     assert len(persist.rows['service_outbox'][str(tenant)])==1
+
+
+
+async def test_conductor_review_does_not_hold_owner_operation(monkeypatch):
+    _, request = owner()
+    tenant = uuid.uuid4()
+    monkeypatch.setattr(routes, 'require_reviewer', lambda request: tenant)
+
+    async def reviewer(*args):
+        assert atomic._CURRENT.get() is None
+        assert _SCOPE.get() is None
+        return 'reviewed'
+
+    monkeypatch.setattr(routes, 'review_async', reviewer)
+    assert await routes.review_conductor(request, object()) == 'reviewed'

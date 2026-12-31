@@ -19,6 +19,13 @@ def upgrade():
         sa.ForeignKeyConstraint(["tenant_id"], ["tenants.id"], ondelete="CASCADE"),
         sa.PrimaryKeyConstraint("tenant_id", "cache_key"),
     )
+    op.execute("ALTER TABLE aiuditor_content_reviews ENABLE ROW LEVEL SECURITY")
+    op.execute("ALTER TABLE aiuditor_content_reviews FORCE ROW LEVEL SECURITY")
+    op.execute(
+        """CREATE POLICY tenant_isolation ON aiuditor_content_reviews
+            USING (tenant_id::text = nullif(current_setting('app.current_tenant_id', true), ''))
+            WITH CHECK (tenant_id::text = nullif(current_setting('app.current_tenant_id', true), ''))"""
+    )
 
 
 def downgrade():
