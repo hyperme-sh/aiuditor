@@ -24,12 +24,12 @@ def test_memory_witness_entrypoint_never_opens_database(monkeypatch, url):
 @pytest.mark.parametrize(
     ('revisions', 'missing_table', 'error'),
     [
-        (['aiuditor_0072_content_review_cache'], False, None),
+        (['aiuditor_0072_content_cache'], False, None),
         (['aiuditor_0073_additive'], False, None),
         (['aiuditor_0070_crawl_lease'], False, 'provision the candidate owner revision'),
         (['aiuditor_0073_additive'], True, 'missing tables'),
         ([], False, 'exactly one owner revision'),
-        (['aiuditor_0072_content_review_cache', 'aiuditor_0073_additive'], False, 'exactly one owner revision'),
+        (['aiuditor_0072_content_cache', 'aiuditor_0073_additive'], False, 'exactly one owner revision'),
     ],
 )
 def test_sql_witness_checks_schema_compatibility(monkeypatch, revisions, missing_table, error):
@@ -118,7 +118,7 @@ def test_packaged_bundle_retains_frozen_baseline_and_only_owner_chain():
     config = schema_startup.owner_config()
     script = ScriptDirectory.from_config(config)
     assert script.get_base() == 'aiuditor_0053_baseline'
-    assert script.get_current_head() == 'aiuditor_0072_content_review_cache'
+    assert script.get_current_head() == 'aiuditor_0072_content_cache'
     entry = json.loads((schema_startup.ROOT / 'owner.json').read_text())
     assert hashlib.sha256((schema_startup.ROOT / 'versions/baseline.sql').read_bytes()).hexdigest() == entry['baseline_sha256']
     assert 'aiuditor_parent_snapshots' in entry['tables']
@@ -155,3 +155,9 @@ def test_owner_ahead_requires_newer_owner_revision_and_complete_tables(revision,
             require_owner_ahead(*args)
     else:
         require_owner_ahead(*args)
+
+
+def test_owner_revisions_fit_alembic_version_column():
+    script = schema_startup.ScriptDirectory.from_config(schema_startup.owner_config())
+    for migration in script.walk_revisions():
+        assert len(migration.revision) <= 32, migration.revision

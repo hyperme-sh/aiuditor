@@ -2,7 +2,7 @@
 import sqlalchemy as sa
 from alembic import op
 
-revision = "aiuditor_0072_content_review_cache"
+revision = "aiuditor_0072_content_cache"
 down_revision = "aiuditor_0071_enforcement_claim"
 branch_labels = None
 depends_on = None
