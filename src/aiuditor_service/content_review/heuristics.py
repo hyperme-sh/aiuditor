@@ -18,7 +18,7 @@ from aiuditor_service.content_review.match_engine import (
     match_node,
     match_span,
     normalize_text,
-    normalize_text_preserve_lines,
+    normalize_text_compact,
 )
 
 logger = logging.getLogger(__name__)
@@ -100,6 +100,7 @@ def bundled_pack() -> HeuristicPack:
 
 def evaluate_pack(pack: HeuristicPack, text: str, *, filter_failed: bool = False) -> HeuristicOutcome:
     blob = normalize_text(text)
+    blob_compact = normalize_text_compact(text)
     triggered: list[TriggeredSignal] = []
     if not blob and not filter_failed:
         return HeuristicOutcome(
@@ -110,7 +111,7 @@ def evaluate_pack(pack: HeuristicPack, text: str, *, filter_failed: bool = False
             filter_failed=filter_failed,
         )
 
-    csam_rule = screen_csam(normalize_text_preserve_lines(text))
+    csam_rule = screen_csam(text)
     if csam_rule is not None:
         return HeuristicOutcome(
             action='block',
@@ -124,15 +125,20 @@ def evaluate_pack(pack: HeuristicPack, text: str, *, filter_failed: bool = False
     base_sensitivity = effective_sensitivity(pack)
     sensitivity = 2 if filter_failed else base_sensitivity
     for rule in pack.rules:
+        active_blob = blob
         try:
             matched = match_node(rule.match, blob)
+            if not matched and blob_compact != blob:
+                matched = match_node(rule.match, blob_compact)
+                if matched:
+                    active_blob = blob_compact
         except (TypeError, ValueError):
             matched = False
         if not matched:
             continue
         if rule.category == 'self_harm':
-            span = match_span(rule.match, blob)
-            if span is not None and self_harm_protective_context(blob, span[0], span[1]):
+            span = match_span(rule.match, active_blob)
+            if span is not None and self_harm_protective_context(active_blob, span[0], span[1]):
                 continue
         hits.setdefault(rule.category, []).append(rule.id)
 

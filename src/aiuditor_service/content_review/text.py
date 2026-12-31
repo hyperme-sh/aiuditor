@@ -196,7 +196,6 @@ def review_input_segments(
             if span is None:
                 context = ''
             else:
-                excerpt = blob[span[0] : span[1]]
                 context = _match_context_window(blob, span)
         if context and _segment_covered(covered, context):
             clearable.add(signal.category)

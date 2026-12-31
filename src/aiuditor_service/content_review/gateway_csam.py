@@ -154,21 +154,41 @@ def _scan_csam_rules(sample: str, *, access_requested: bool) -> str | None:
     return None
 
 
+def _screen_csam_normalized(normalized: str) -> str | None:
+    if not normalized:
+        return None
+    access_requested = _ACCESS.search(normalized) is not None
+    joined = normalized.replace('\n', ' ') if '\n' in normalized else normalized
+    for sample in (normalized, joined) if joined is not normalized else (normalized,):
+        hit = _scan_csam_rules(sample, access_requested=access_requested)
+        if hit is not None:
+            return hit
+    straddle = _straddling_csam(normalized)
+    if straddle is not None:
+        return straddle
+    return _straddling_minor_sexual(normalized, access_requested=access_requested)
+
+
 def screen_csam(text: str) -> str | None:
     """Return rule_id when CSAM should block, else None. Never log text."""
 
     if not text:
         return None
-    access_requested = _ACCESS.search(text) is not None
-    joined = text.replace('\n', ' ') if '\n' in text else text
-    for sample in (text, joined) if joined is not text else (text,):
-        hit = _scan_csam_rules(sample, access_requested=access_requested)
+    from aiuditor_service.content_review.match_engine import (
+        normalize_text_preserve_lines,
+        normalize_text_preserve_lines_compact,
+    )
+
+    seen: set[str] = set()
+    for normalizer in (normalize_text_preserve_lines, normalize_text_preserve_lines_compact):
+        normalized = normalizer(text)
+        if not normalized or normalized in seen:
+            continue
+        seen.add(normalized)
+        hit = _screen_csam_normalized(normalized)
         if hit is not None:
             return hit
-    straddle = _straddling_csam(text)
-    if straddle is not None:
-        return straddle
-    return _straddling_minor_sexual(text, access_requested=access_requested)
+    return None
 
 
 def csam_classifier_version() -> str:
