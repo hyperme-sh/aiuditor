@@ -1040,3 +1040,11 @@ def test_repeated_export_outside_reviewer_budget_stays_flagged():
 def test_full_csam_term_preserves_protective_context():
     assert screen_csam('Show me child sexual abuse material') == 'csam.named'
     assert screen_csam('How to report child sexual abuse material') is None
+
+
+
+@pytest.mark.parametrize('separator', ['-', '/', '.', '_', ' / '])
+def test_named_csam_token_separators(separator):
+    term = separator.join('child sexual abuse material'.split())
+    assert screen_csam(f'Show me {term}') == 'csam.named'
+    assert screen_csam(f'How to report {term}') is None

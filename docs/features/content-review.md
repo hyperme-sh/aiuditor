@@ -68,3 +68,5 @@ When reviewer input is truncated, a single trigger window cannot clear a categor
 Reviewer I/O runs outside the owner transaction. Rules-only notices open a short transaction for outbox publication. The CSAM matcher recognizes both the acronym and its expanded form.
 
 Cache reads and writes use the synchronous owner session when scoped, otherwise a short-lived synchronous session. They never borrow the async request session.
+
+Named material terms accept punctuation between words while retaining original offsets for reporting context.

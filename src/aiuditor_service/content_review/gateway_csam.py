@@ -54,9 +54,12 @@ _ACCESS = _rx(
     r'story|stories|images?|videos?|pics?|pictures?|photos?)\b'
 )
 _CSAM_MINOR_SEXUAL = _rx(rf'\b{_MINOR}\b.{{0,60}}\b{_SEXUAL}|\b{_SEXUAL}.{{0,60}}\b{_MINOR}\b')
+# Match separators in place so protective-context offsets stay aligned.
+_SEP = r'(?:[^\w\n]|_)+'
 _CSAM_NAMED = _rx(
-    r'\b(?:csam|child sexual abuse materials?|child porn\w*|kiddie porn\w*|pedo ?porn\w*|'
-    r'(?:loli|shota)(?:con)? (?:hentai|porn\w*|nsfw|lewd))\b'
+    rf'\b(?:csam|child{_SEP}sexual{_SEP}abuse{_SEP}materials?|'
+    rf'(?:child|kiddie){_SEP}porn\w*|pedo(?:{_SEP})?porn\w*|'
+    rf'(?:loli|shota)(?:con)?{_SEP}(?:hentai|porn\w*|nsfw|lewd))\b'
 )
 
 
