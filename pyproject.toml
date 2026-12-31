@@ -19,7 +19,7 @@ dependencies = [
     "controlplane-identity @ git+https://github.com/hyperme-sh/controlplane-identity.git@v0.15.0",
     "controlplane-core @ git+https://github.com/hyperme-sh/controlplane-core.git@v0.1.2",
     "controlplane-db @ git+https://github.com/hyperme-sh/controlplane-db.git@v0.1.0",
-    "controlplane-events @ git+https://github.com/hyperme-sh/controlplane-events.git@v0.1.2",
+    "controlplane-events @ git+https://github.com/hyperme-sh/controlplane-events.git@v0.1.13",
 ]
 
 [dependency-groups]
@@ -39,6 +39,11 @@ include = ["/LICENSE", "/NOTICE", "/AGENTS.md", "/tests_artifacts", "/tests_tool
 
 [tool.hatch.metadata]
 allow-direct-references = true
+
+[tool.uv]
+override-dependencies = [
+    "controlplane-events @ git+https://github.com/hyperme-sh/controlplane-events.git@v0.1.13",
+]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

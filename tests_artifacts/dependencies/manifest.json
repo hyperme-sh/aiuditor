@@ -7,7 +7,7 @@
       "dependency_revision": "ae7cfb76416dafb36106b8191f2d44386fff868e",
       "artifact_revision": "ae7cfb76416dafb36106b8191f2d44386fff868e",
       "wheel": "controlplane_api-0.23.0-py3-none-any.whl",
-      "sha256": "4cbb11f115a2ec6a498d583471c08f23ad11e3c59c1fced37449ad4986a2c643",
+      "sha256": "5b2300d13754cef33c69cc10a9558ab55c6825a543900e682728ad3ee18d1a6f",
       "source_url": "https://github.com/hyperme-sh/controlplane-api/tree/ae7cfb76416dafb36106b8191f2d44386fff868e",
       "source_archive_sha256": "391f2600f60a20c92bac9525f407942ff2994136a20ac95d024ee63825ffd82d",
       "source_tree": "c92aafba1d3115f1c960cb4b4a31afb8fef5cff9",
@@ -15,7 +15,7 @@
       "delivery": "local_build_from_exact_clean_git_revision",
       "qualification": "Exact-source development fixture; no publication claimed",
       "declared_git_requirements": [
-        "controlplane-events @ git+https://github.com/hyperme-sh/controlplane-events.git@v0.1.2",
+        "controlplane-events @ git+https://github.com/hyperme-sh/controlplane-events.git@v0.1.13",
         "controlplane-identity @ git+https://github.com/hyperme-sh/controlplane-identity.git@v0.15.0"
       ]
     },
@@ -25,7 +25,7 @@
       "dependency_revision": "a46d2292f6608a05071580295b0862b215e61020",
       "artifact_revision": "a46d2292f6608a05071580295b0862b215e61020",
       "wheel": "controlplane_core-0.1.2-py3-none-any.whl",
-      "sha256": "ad511377cdb3e17a47f4fc5f22e7b699dedc8c2edda4d6d939809b95f5850391",
+      "sha256": "0187de69b8831a0f696df5ab9430c1c0daad07048bb9329be5c58062a5af16bf",
       "source_url": "https://github.com/hyperme-sh/controlplane-core/tree/a46d2292f6608a05071580295b0862b215e61020",
       "source_archive_sha256": "5fefd51859c3d529b9d57f52e12501dd2870c3b5e705b72c41a5ea38cf118f49",
       "source_tree": "90bc3c5ab439e170bc7fc0bfa1d6dc764c621d92",
@@ -35,7 +35,7 @@
       "declared_git_requirements": [
         "controlplane-api @ git+https://github.com/hyperme-sh/controlplane-api.git@v0.23.0",
         "controlplane-db @ git+https://github.com/hyperme-sh/controlplane-db.git@v0.1.0",
-        "controlplane-events @ git+https://github.com/hyperme-sh/controlplane-events.git@v0.1.2",
+        "controlplane-events @ git+https://github.com/hyperme-sh/controlplane-events.git@v0.1.13",
         "controlplane-identity @ git+https://github.com/hyperme-sh/controlplane-identity.git@v0.15.0",
         "controlplane-tenancy @ git+https://github.com/hyperme-sh/controlplane-tenancy.git@v0.14.0",
         "operator-ban-store @ git+https://github.com/hyperme-sh/user-service.git@v0.1.2#subdirectory=core/user-service/contracts"
@@ -58,12 +58,12 @@
     },
     {
       "distribution": "controlplane-events",
-      "version": "0.1.2",
-      "dependency_revision": "9926a89fd29a7bbf0d10d1faa579fd6ded6f32b1",
-      "artifact_revision": "9926a89fd29a7bbf0d10d1faa579fd6ded6f32b1",
-      "wheel": "controlplane_events-0.1.2-py3-none-any.whl",
-      "sha256": "15cda53fb03bb2b6a473258cb7c9a00ef997e773c3150c6bf750ed6ce5b53308",
-      "source_url": "https://github.com/hyperme-sh/controlplane-events/tree/9926a89fd29a7bbf0d10d1faa579fd6ded6f32b1",
+      "version": "0.1.13",
+      "dependency_revision": "b1c7282fc53d12352d2729bf2c01a8f7f20d2545",
+      "artifact_revision": "b1c7282fc53d12352d2729bf2c01a8f7f20d2545",
+      "wheel": "controlplane_events-0.1.13-py3-none-any.whl",
+      "sha256": "1a6f89fb5b53522285315d9098f625c2a05fe9289ba85d8a4092c2e3fb191708",
+      "source_url": "https://github.com/hyperme-sh/controlplane-events/tree/b1c7282fc53d12352d2729bf2c01a8f7f20d2545",
       "source_archive_sha256": "5d10809ac16b5e653c6371195aa2edc11a2c501f23780b633ac5334f96abbb0d",
       "source_tree": "7b7a5eafa94781b1746edaf45195b94a45a4685e",
       "build_command": "uv build --wheel --no-sources <clean archive of the lockfile revision>",
