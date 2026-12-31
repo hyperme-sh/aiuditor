@@ -54,4 +54,4 @@ A `deny` or `hold` action ends the ai-service decision without a model call. Whe
 
 ## Logging
 
-Structured `deterministic_policy` log lines include subject tenant id, policy id, and locality flag only (no caller-supplied strings).
+Structured `deterministic_policy` log lines include re-validated subject tenant and policy UUIDs only (no caller-supplied strings).

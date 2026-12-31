@@ -26,6 +26,12 @@ logger = logging.getLogger(__name__)
 DeterministicAction = Literal['allow', 'deny', 'hold', 'reroute']
 
 
+def _uuid_for_log(value: uuid.UUID | None) -> str:
+    if value is None:
+        return 'none'
+    return str(uuid.UUID(str(value).replace('\r', '').replace('\n', '')))
+
+
 class PolicySubject(BaseModel):
     model_config = ConfigDict(extra='forbid')
     tenant_id: uuid.UUID
@@ -218,10 +224,9 @@ def evaluate_deterministic_policy(store, tenant: uuid.UUID, body: DeterministicP
                     )
 
     logger.info(
-        'deterministic_policy tenant=%s policy_id=%s require_local=%s',
-        tenant,
-        verdict.policy_id,
-        verdict.locality.require_local,
+        'deterministic_policy tenant=%s policy_id=%s',
+        _uuid_for_log(tenant),
+        _uuid_for_log(verdict.policy_id),
     )
     return verdict
 
