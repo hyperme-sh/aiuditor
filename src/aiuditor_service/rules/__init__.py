@@ -105,9 +105,12 @@ def binding_constraints(tenant_id, *, purpose, prompt_class):
             if rule.prompt_class != prompt_class or rule.purpose not in {None, purpose}:
                 continue
             if rule.action == 'flag':
-                if rule.binding_action is None:
-                    raise ValueError('Public flag rules require binding_action')
-                actions.add(rule.binding_action)
+                if pack.audience == 'public':
+                    if rule.binding_action is None:
+                        raise ValueError('Public flag rules require binding_action')
+                    actions.add(rule.binding_action)
+                elif rule.binding_action is not None:
+                    actions.add(rule.binding_action)
             else:
                 actions.add(rule.action)
     return actions

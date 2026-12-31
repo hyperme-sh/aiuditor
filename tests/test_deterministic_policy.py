@@ -85,6 +85,32 @@ def test_binding_rules_ignore_content_review_flag_mode(monkeypatch):
     assert verdict.action == 'hold'
 
 
+def test_private_advisory_flags_ignored_on_deterministic_path(tmp_path, monkeypatch):
+    from aiuditor_service.rules import RulePack
+
+    store, tenant = PolicyStore(), uuid.uuid4()
+    put_policy(
+        store,
+        tenant,
+        ApprovalPolicyCreate(
+            purpose='renter',
+            prompt_class='custom_review',
+            disposition='allow',
+        ),
+    )
+    monkeypatch.setenv('AIUDITOR_PRIVATE_RULES_DIR', str(tmp_path))
+    pack = RulePack(
+        audience='private',
+        tenant_id=tenant,
+        revision=1,
+        rules=[dict(id='tenant-flag', prompt_class='custom_review', action='flag')],
+    )
+    (tmp_path / f'{tenant}.json').write_text(pack.model_dump_json())
+    body = request_for(tenant, prompt_class='custom_review')
+    verdict = evaluate_deterministic_policy(store, tenant, body)
+    assert verdict.action == 'allow'
+
+
 def test_duplicate_candidate_ids_refused():
     tenant = uuid.uuid4()
     with pytest.raises(Exception):
