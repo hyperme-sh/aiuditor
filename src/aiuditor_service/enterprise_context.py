@@ -1,10 +1,10 @@
 """Apply optional enterprise policy context to review flags and outcomes."""
 from __future__ import annotations
 
-import uuid
 from typing import Literal
 
 from aiuditor_service.content_review.explanations import flag_for_category
+from aiuditor_service.content_review.flag_ids import deterministic_flag_id
 from aiuditor_service.routing_contracts import (
     CorporatePolicyRule,
     EnterpriseReviewContext,
@@ -45,10 +45,12 @@ def _corporate_denies_category(category: str, rules: list[CorporatePolicyRule]) 
     return any(rule.category == category and rule.action == 'deny' for rule in rules)
 
 
-def _jit_flag() -> ReviewFlag:
+def _jit_flag(source: ReviewFlag) -> ReviewFlag:
     severity, explanation = flag_for_category(JIT_CATEGORY) or ('medium', _JIT_EXPLANATION)
     return ReviewFlag(
-        flag_id=uuid.uuid4(),
+        flag_id=deterministic_flag_id(
+            scope_key=str(source.flag_id), category=JIT_CATEGORY, rule_id=source.category,
+        ),
         category=JIT_CATEGORY,
         severity=severity,  # type: ignore[arg-type]
         explanation=explanation,
@@ -105,7 +107,7 @@ def apply_enterprise_context(
             continue
         if category in context.jit_categories:
             jit_needed = True
-            remaining.append(_jit_flag())
+            remaining.append(_jit_flag(flag))
             outcome = 'jit_approval_required'
             continue
         remaining.append(flag)

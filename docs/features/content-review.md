@@ -60,7 +60,7 @@ When the deployment sets `AIUDITOR_ENTERPRISE_CONTEXT`, trusted callers may atta
 
 - `roles` and `category_roles` (category → directory roles that permit the concern)
 - `corporate_policy` (`deny` entries per category → `blocked_by_policy` outcome)
-- `jit_categories` (categories that become a `jit_approval_required` harness flag)
+- `jit_categories` (categories that become a `jit_approval_required` harness flag) The approval flag ID is stable across retries and distinct for each source flag.
 - `ticket` (`ticket_id` plus permitted categories → `allowed_by_ticket` outcome)
 
 `ReviewVerdict` may include `enterprise_outcome` (`permitted_by_role`, `allowed_by_ticket`, `jit_approval_required`, or `blocked_by_policy`) and, for tickets, `ticket_id`. If `enterprise_context` is omitted, harness flags and binding blocks behave as they do outside enterprise mode. Enterprise grants never lift access-control or route-policy denials, built-in blocks, or binding public rule outcomes.

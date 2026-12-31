@@ -93,6 +93,12 @@ def test_jit_category_replaces_flag_for_harness():
     assert result.flags is not None
     assert len(result.flags) == 1
     assert result.flags[0].category == 'jit_approval_required'
+    retry = apply_enterprise_context(verdict, context, enterprise_deployment=True)
+    assert retry.flags[0].flag_id == result.flags[0].flag_id
+    assert result.flags[0].flag_id != verdict.flags[0].flag_id
+    other = verdict.model_copy(update={'flags': [_flag('destructive_action')]})
+    distinct = apply_enterprise_context(other, context, enterprise_deployment=True)
+    assert distinct.flags[0].flag_id != result.flags[0].flag_id
 
 
 def test_off_mode_public_rules_unchanged_without_enterprise(monkeypatch):
