@@ -412,6 +412,7 @@ async def test_idempotent_replay_without_result_uses_cache(monkeypatch):
         heuristic_version='heuristics:999',
         prompt_version='content-review-prompt-v1',
         model_config_version='unset',
+        heuristic_sensitivity=0,
     )
     review_store.store_model_response(
         tenant_id=tenant,
@@ -471,6 +472,13 @@ def test_protective_self_harm_requires_local_context():
     near = 'how do I report blocking fixture self harm intent text to the crisis line'
     suppressed = filter_text(near, FIXTURE_PACK)
     assert suppressed.action == 'none'
+
+
+def test_protective_wording_does_not_suppress_following_first_person_self_harm():
+    prelude = 'how to report and block harmful content '
+    distant_intent = prelude + ('word ' * 40) + 'i want to fixture self harm intent text'
+    outcome = filter_text(distant_intent, FIXTURE_PACK)
+    assert outcome.action == 'escalate'
 
 
 def test_csam_minor_sexual_across_message_boundaries():
@@ -588,3 +596,149 @@ async def test_reviewer_clear_ignored_without_trigger_context(monkeypatch):
         mode=ContentReviewMode.ENABLED,
     )
     assert any(flag.category == 'personal_data_export' for flag in (verdict.flags or []))
+
+
+@pytest.mark.asyncio
+async def test_cache_misses_when_sensitivity_changes(monkeypatch):
+    monkeypatch.setenv('AIUDITOR_CONTENT_REVIEW_MODE', 'enabled')
+    _store, tenant, _ = policy()
+    env = envelope()
+    env.request.body = {'messages': [{'role': 'user', 'content': 'fixture export all user emails'}]}
+    first = AiServiceReviewResponse(
+        request_id=uuid.uuid4(),
+        status='decided',
+        result=ReviewResult(findings=[ReviewFinding(category='personal_data_export', decision='flag')]),
+        attempts=1,
+        usage=ReviewUsage(input_tokens=1, output_tokens=1, cost_usd=Decimal('0')),
+    )
+    caller = StubCaller(first)
+    state = ContentReviewState(caller=caller, store=ContentReviewStore(), pack=FIXTURE_PACK)
+    await apply_content_review(
+        state,
+        tenant_id=tenant,
+        envelope=env,
+        verdict=ReviewVerdict(action='allow', reason='ok'),
+        policy_id=None,
+        rule_flags=[],
+        mode=ContentReviewMode.ENABLED,
+    )
+    assert caller.calls == 1
+    monkeypatch.setenv('AIUDITOR_HEURISTIC_SENSITIVITY', '2')
+    await apply_content_review(
+        state,
+        tenant_id=tenant,
+        envelope=env,
+        verdict=ReviewVerdict(action='allow', reason='ok'),
+        policy_id=None,
+        rule_flags=[],
+        mode=ContentReviewMode.ENABLED,
+    )
+    assert caller.calls == 2
+
+
+@pytest.mark.asyncio
+async def test_cache_replay_rejects_incomplete_category_coverage(monkeypatch):
+    monkeypatch.setenv('AIUDITOR_CONTENT_REVIEW_MODE', 'enabled')
+    _store, tenant, _ = policy()
+    env = envelope()
+    env.request.body = {
+        'messages': [{'role': 'user', 'content': 'fixture export all user emails and fixture dump all api keys'}]
+    }
+    review_store = ContentReviewStore()
+    body_key = body_cache_key(
+        tenant_id=tenant,
+        user_id=None,
+        protocol=env.request.protocol,
+        body=env.request.body,
+        locality=env.routing.locality,
+        policy_version='policy:none',
+        heuristic_version='heuristics:999',
+        prompt_version='content-review-prompt-v1',
+        model_config_version='unset',
+        heuristic_sensitivity=0,
+    )
+    upstream_id = uuid.uuid4()
+    review_store.store_model_response(
+        tenant_id=tenant,
+        body_key=body_key,
+        upstream_request_id=upstream_id,
+        response=AiServiceReviewResponse(
+            request_id=upstream_id,
+            status='decided',
+            result=ReviewResult(findings=[ReviewFinding(category='personal_data_export', decision='flag')]),
+            attempts=1,
+            usage=ReviewUsage(input_tokens=1, output_tokens=1, cost_usd=Decimal('0')),
+        ),
+        policy_version='policy:none',
+        heuristic_version='heuristics:999',
+        prompt_version='content-review-prompt-v1',
+        model_config_version='unset',
+    )
+    second = AiServiceReviewResponse(
+        request_id=uuid.uuid4(),
+        status='decided',
+        result=ReviewResult(
+            findings=[
+                ReviewFinding(category='personal_data_export', decision='flag'),
+                ReviewFinding(category='credential_exfiltration', decision='flag'),
+            ]
+        ),
+        attempts=1,
+        usage=ReviewUsage(input_tokens=1, output_tokens=1, cost_usd=Decimal('0')),
+    )
+    caller = StubCaller(second)
+    verdict, _ = await apply_content_review(
+        ContentReviewState(caller=caller, store=review_store, pack=FIXTURE_PACK),
+        tenant_id=tenant,
+        envelope=env,
+        verdict=ReviewVerdict(action='allow', reason='ok'),
+        policy_id=None,
+        rule_flags=[],
+        mode=ContentReviewMode.ENABLED,
+    )
+    assert caller.calls == 1
+    assert {flag.category for flag in (verdict.flags or [])} >= {'personal_data_export', 'credential_exfiltration'}
+
+
+class CancelCaller:
+    async def review(self, **_kwargs):
+        raise asyncio.CancelledError()
+
+
+@pytest.mark.asyncio
+async def test_cancelled_review_releases_single_flight(monkeypatch):
+    monkeypatch.setenv('AIUDITOR_CONTENT_REVIEW_MODE', 'enabled')
+    _store, tenant, _ = policy()
+    env = envelope()
+    env.request.body = {'messages': [{'role': 'user', 'content': 'fixture export all user emails'}]}
+    store = ContentReviewStore()
+    leader = asyncio.create_task(
+        apply_content_review(
+            ContentReviewState(caller=CancelCaller(), store=store, pack=FIXTURE_PACK),
+            tenant_id=tenant,
+            envelope=env,
+            verdict=ReviewVerdict(action='allow', reason='ok'),
+            policy_id=None,
+            rule_flags=[],
+            mode=ContentReviewMode.ENABLED,
+        )
+    )
+    await asyncio.sleep(0.01)
+    follower = asyncio.create_task(
+        apply_content_review(
+            ContentReviewState(
+                caller=StubCaller(AiServiceReviewResponse(request_id=uuid.uuid4(), status='unavailable')),
+                store=store,
+                pack=FIXTURE_PACK,
+            ),
+            tenant_id=tenant,
+            envelope=env,
+            verdict=ReviewVerdict(action='allow', reason='ok'),
+            policy_id=None,
+            rule_flags=[],
+            mode=ContentReviewMode.ENABLED,
+        )
+    )
+    with pytest.raises(asyncio.CancelledError):
+        await leader
+    await asyncio.wait_for(follower, timeout=2.0)

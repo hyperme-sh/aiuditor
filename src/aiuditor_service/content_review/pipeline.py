@@ -61,6 +61,7 @@ def content_review_scope_key(
     policy_id: uuid.UUID | None,
     pack: HeuristicPack | None = None,
     user_id: uuid.UUID | None = None,
+    heuristic_sensitivity: int = 0,
 ) -> str:
     resolved_pack = pack or bundled_pack()
     heuristic_version, _match_version = version_strings(resolved_pack)
@@ -74,6 +75,7 @@ def content_review_scope_key(
         heuristic_version=heuristic_version,
         prompt_version=PROMPT_VERSION,
         model_config_version=_model_config_version(),
+        heuristic_sensitivity=heuristic_sensitivity,
     )
 
 
@@ -317,13 +319,6 @@ async def apply_content_review(
     if assessed.flags is None:
         assessed.flags = []
     deadline_secs = review_deadline_seconds()
-    scope_key = content_review_scope_key(
-        tenant_id=tenant_id,
-        envelope=envelope,
-        policy_id=policy_id,
-        pack=state.pack,
-        user_id=user_id,
-    )
 
     text = extract_text(envelope.request.body)
     try:
@@ -331,6 +326,14 @@ async def apply_content_review(
     except ValueError:
         heuristic = filter_text_on_failure(text, state.pack)
 
+    scope_key = content_review_scope_key(
+        tenant_id=tenant_id,
+        envelope=envelope,
+        policy_id=policy_id,
+        pack=state.pack,
+        user_id=user_id,
+        heuristic_sensitivity=heuristic.sensitivity,
+    )
     rule_ids = _rule_ids_from_signals(heuristic.triggered)
 
     if heuristic.action == 'block':
@@ -377,7 +380,11 @@ async def apply_content_review(
     ai_response: AiServiceReviewResponse | None = None
     reviewer_clearable: set[str] | None = None
 
-    cached, leader_upstream, peer_event = await state.store.begin_upstream(tenant_id, body_key)
+    cached, leader_upstream, peer_event = await state.store.begin_upstream(
+        tenant_id,
+        body_key,
+        triggered_categories=triggered_categories,
+    )
     if cached is not None:
         findings = state.store.findings_for_replay(
             tenant_id=tenant_id,
@@ -385,8 +392,6 @@ async def apply_content_review(
             triggered_categories=triggered_categories,
             stored=cached,
         )
-        if not findings and cached.status == 'decided':
-            findings = [f for f in cached.findings if f.category in triggered_categories]
     elif peer_event is not None:
         await state.store.wait_for_peer(peer_event, timeout=deadline_secs)
         cached = state.store.read(tenant_id, body_key)
@@ -397,8 +402,6 @@ async def apply_content_review(
                 triggered_categories=triggered_categories,
                 stored=cached,
             )
-            if not findings and cached.status == 'decided':
-                findings = [f for f in cached.findings if f.category in triggered_categories]
             if not findings and triggered_categories and (
                 cached.status in {'unavailable', 'refused'}
                 or (cached.status == 'decided' and not cached.findings)
@@ -423,25 +426,38 @@ async def apply_content_review(
             pack=state.pack,
             full_text=text,
         )
-        try:
-            ai_response = await state.caller.review(
-                request_id=leader_upstream_id,
-                review_class=review_class,
-                subject=subject,
-                review_input=review_input,
-                prompt_version=prompt_version,
-                deadline_at=deadline,
-                tenant_id=tenant_id,
-            )
-        except Exception:
-            logger.info('content_review ai-service failure')
-            ai_response = AiServiceReviewResponse(
-                request_id=leader_upstream_id,
-                status='unavailable',
-                reason='ai-service unreachable',
-            )
-        if ai_response.status == 'deterministic_only':
+        upstream_released = False
+
+        def release_upstream() -> None:
+            nonlocal upstream_released
+            if upstream_released:
+                return
             state.store.finish_upstream(tenant_id, body_key)
+            upstream_released = True
+
+        try:
+            try:
+                ai_response = await state.caller.review(
+                    request_id=leader_upstream_id,
+                    review_class=review_class,
+                    subject=subject,
+                    review_input=review_input,
+                    prompt_version=prompt_version,
+                    deadline_at=deadline,
+                    tenant_id=tenant_id,
+                )
+            except Exception:
+                logger.info('content_review ai-service failure')
+                ai_response = AiServiceReviewResponse(
+                    request_id=leader_upstream_id,
+                    status='unavailable',
+                    reason='ai-service unreachable',
+                )
+        except BaseException:
+            release_upstream()
+            raise
+        if ai_response.status == 'deterministic_only':
+            release_upstream()
             rules_verdict, rules_outcome = _rules_only_verdict(
                 heuristic=heuristic,
                 triggered_categories=triggered_categories,
@@ -471,6 +487,7 @@ async def apply_content_review(
                     status='unavailable',
                     reason='reviewer returned incomplete findings',
                 )
+                release_upstream()
             else:
                 state.store.store_model_response(
                     tenant_id=tenant_id,
@@ -483,6 +500,7 @@ async def apply_content_review(
                     model_config_version=model_version,
                 )
                 findings = [f for f in ai_response.result.findings if f.category in triggered_categories]
+                release_upstream()
         elif ai_response.status == 'decided':
             cached = state.store.read(tenant_id, body_key)
             if cached is not None and cached.findings:
@@ -493,8 +511,9 @@ async def apply_content_review(
                     status='unavailable',
                     reason='reviewer replay missing cached findings',
                 )
+                release_upstream()
         else:
-            state.store.finish_upstream(tenant_id, body_key)
+            release_upstream()
     else:
         state.store.finish_upstream(tenant_id, body_key)
         rules_verdict, rules_outcome = _rules_only_verdict(

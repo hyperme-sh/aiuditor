@@ -63,6 +63,19 @@ def test_upsert_content_review_reuses_request_session(monkeypatch):
         reset_db_session(token)
 
 
+def test_memory_persist_purges_expired_content_reviews():
+    from aiuditor_service.persist import MemoryPersistSession
+
+    persist = MemoryPersistSession()
+    tenant = uuid.uuid4()
+    expired = datetime.now(UTC) - timedelta(minutes=1)
+    future = datetime.now(UTC) + timedelta(minutes=10)
+    persist.upsert_content_review(tenant, 'expired', uuid.uuid4(), expired, {'status': 'decided'})
+    persist.upsert_content_review(tenant, 'fresh', uuid.uuid4(), future, {'status': 'decided'})
+    assert persist.get_content_review(tenant, 'expired') is None
+    assert persist.get_content_review(tenant, 'fresh') is not None
+
+
 def test_get_content_review_falls_back_without_request_session():
     sync = _FakeSyncSession()
 

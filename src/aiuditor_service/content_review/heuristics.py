@@ -13,6 +13,7 @@ from aiuditor_service.content_review.gateway_csam import (
     csam_classifier_version,
     protective_context,
     screen_csam,
+    self_harm_protective_context,
 )
 from aiuditor_service.content_review.match_engine import (
     match_node,
@@ -132,7 +133,7 @@ def evaluate_pack(pack: HeuristicPack, text: str, *, filter_failed: bool = False
             continue
         if rule.category == 'self_harm':
             span = match_span(rule.match, blob)
-            if span is not None and protective_context(blob, span[0], span[1]):
+            if span is not None and self_harm_protective_context(blob, span[0], span[1]):
                 continue
         hits.setdefault(rule.category, []).append(rule.id)
 

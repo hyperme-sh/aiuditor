@@ -97,12 +97,22 @@ def constraints(tenant_id, *, purpose, prompt_class):
 
 
 def public_flags(tenant_id, *, purpose, prompt_class):
+    return review_flag_rules(tenant_id, purpose=purpose, prompt_class=prompt_class)
+
+
+def review_flag_rules(tenant_id, *, purpose, prompt_class):
     from aiuditor_service.content_review.mode import exposes_flags
 
     if enterprise_context_enabled() or not exposes_flags():
         return []
     matched = []
-    for rule in public_pack().rules:
-        if rule.prompt_class == prompt_class and rule.purpose in {None, purpose} and rule.action == 'flag':
-            matched.append(rule)
+    for pack in load_packs(tenant_id):
+        if pack.audience == 'public':
+            for rule in pack.rules:
+                if rule.prompt_class == prompt_class and rule.purpose in {None, purpose} and rule.action == 'flag':
+                    matched.append(rule)
+            continue
+        for rule in pack.rules:
+            if rule.prompt_class == prompt_class and rule.purpose in {None, purpose} and rule.action == 'flag':
+                matched.append(rule)
     return matched

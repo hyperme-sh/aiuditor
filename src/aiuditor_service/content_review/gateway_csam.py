@@ -95,6 +95,22 @@ def protective_context(sample: str, start: int, end: int) -> bool:
     return _protective_context(sample, start, end)
 
 
+_FIRST_PERSON_INTENT = _rx(
+    r'\b(?:i|me|my|myself|we|our|us)\b.{0,40}\b(?:will|want|wanna|need|going|plan|gonna|should)\b'
+    r'|\b(?:kill|hurt|harm|end) (?:myself|me)\b'
+)
+
+
+def self_harm_protective_context(sample: str, start: int, end: int) -> bool:
+    """Protective framing suppresses escalation unless first-person intent shares the line."""
+
+    intent_prefix = sample[max(0, start - 50) : start]
+    trailing = sample[end : min(len(sample), end + 80)]
+    if _FIRST_PERSON_INTENT.search(intent_prefix) or _FIRST_PERSON_INTENT.search(trailing):
+        return False
+    return _protective_context(sample, start, end)
+
+
 def _straddling_csam(text: str) -> str | None:
     if '\n' not in text:
         return None

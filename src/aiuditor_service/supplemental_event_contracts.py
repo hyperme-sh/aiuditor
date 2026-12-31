@@ -13,8 +13,7 @@ from controlplane_events.contracts import validate_event_payload as _validate_ev
 from controlplane_events.envelope import ControlPlaneEventEnvelope
 from controlplane_events.topics import CONTROLPLANE_EVENTS_V1
 
-from aiuditor_service.events import REVIEW_RULES_ONLY_V1
-
+REVIEW_RULES_ONLY_V1 = 'aiuditor.review.rules_only.v1'
 _SUPPLEMENTAL = frozenset({REVIEW_RULES_ONLY_V1})
 
 
@@ -40,14 +39,16 @@ def validate_event_envelope(
     *,
     topic: str = CONTROLPLANE_EVENTS_V1,
 ) -> None:
-    if topic != CONTROLPLANE_EVENTS_V1:
-        raise ValueError('event contract requires controlplane.events.v1')
-    validate_event_payload(envelope.event_type, envelope.payload)
-    from controlplane_events.payloads.accounting_events import ACCOUNTING_MODELS
+    if envelope.event_type in _SUPPLEMENTAL:
+        if topic != CONTROLPLANE_EVENTS_V1:
+            raise ValueError('event contract requires controlplane.events.v1')
+        validate_event_payload(envelope.event_type, envelope.payload)
+        _validate_supplemental_envelope_tenant(envelope)
+        return
+    _validate_event_envelope(envelope, topic=topic)
 
-    if envelope.event_type in ACCOUNTING_MODELS:
-        if envelope.event_id != envelope.payload['event_id']:
-            raise ValueError('accounting envelope event_id must match payload')
+
+def _validate_supplemental_envelope_tenant(envelope: ControlPlaneEventEnvelope) -> None:
     tenant_id = envelope.payload.get('tenant_id')
     if tenant_id is not None and str(envelope.tenant_id) != str(tenant_id):
         raise ValueError('event payload tenant does not match envelope tenant')

@@ -20,7 +20,7 @@ ENVELOPE_RECORDED_V3 = "aiuditor.envelope.recorded.v3"
 SUITE_MEMBER_RECORDED_V1 = "aiuditor.suite.member.recorded.v1"
 ADMISSION_SUBMITTED_V1 = "aiuditor.admission.submitted.v1"
 ADMISSION_RESOLVED_V1 = "aiuditor.admission.resolved.v1"
-REVIEW_RULES_ONLY_V1 = "aiuditor.review.rules_only.v1"
+from aiuditor_service.supplemental_event_contracts import REVIEW_RULES_ONLY_V1
 
 
 async def publish_contract(request, *, tenant_id, event_type, contract):

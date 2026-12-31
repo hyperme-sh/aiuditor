@@ -353,8 +353,40 @@ class MemoryPersistSession:
         self._content_reviews: dict[tuple[str, str], dict[str, Any]] = {}
 
     def get_content_review(self, tenant_id: uuid.UUID, cache_key: str) -> dict[str, Any] | None:
+        from datetime import UTC, datetime
+
+        self.purge_expired_content_reviews(tenant_id)
         with self._parent_lock:
-            return self._content_reviews.get((str(tenant_id), cache_key))
+            row = self._content_reviews.get((str(tenant_id), cache_key))
+            if row is None:
+                return None
+            expires = row['expires_at']
+            if expires.tzinfo is None:
+                expires = expires.replace(tzinfo=UTC)
+            if expires <= datetime.now(UTC):
+                return None
+            return row
+
+    def purge_expired_content_reviews(
+        self,
+        tenant_id: uuid.UUID,
+        *,
+        session=None,
+        limit: int = 32,
+    ) -> None:
+        from datetime import UTC, datetime
+
+        _ = session
+        now = datetime.now(UTC)
+        bounded = max(1, min(limit, 256))
+        with self._parent_lock:
+            expired_keys = [
+                key
+                for key, row in self._content_reviews.items()
+                if key[0] == str(tenant_id) and row['expires_at'] <= now
+            ][:bounded]
+            for key in expired_keys:
+                self._content_reviews.pop(key, None)
 
     def upsert_content_review(
         self,
@@ -364,6 +396,7 @@ class MemoryPersistSession:
         expires_at: object,
         record: dict[str, Any],
     ) -> None:
+        self.purge_expired_content_reviews(tenant_id)
         with self._parent_lock:
             self._content_reviews[(str(tenant_id), cache_key)] = {
                 'request_id': str(request_id),
@@ -880,9 +913,6 @@ class SqlPersistSession:
             'record': record,
         }
         try:
-            session = _active_sql_session()
-            nested = session.begin_nested() if session is not None else nullcontext()
-
             def write(sess) -> None:
                 sess.execute(
                     text("SELECT set_config('app.current_tenant_id', :tid, true)"),
@@ -898,13 +928,62 @@ class SqlPersistSession:
                     },
                 )
                 sess.execute(statement)
+                self.purge_expired_content_reviews(tenant_id, session=sess)
 
+            session = _active_sql_session()
             if session is not None:
-                with nested:
+                with session.begin_nested():
                     write(session)
                 return
             with self.write_session() as scoped:
                 write(scoped)
+        except Exception as exc:
+            raise PersistUnavailable(PERSIST_UNAVAILABLE) from exc
+
+    def purge_expired_content_reviews(
+        self,
+        tenant_id: uuid.UUID,
+        *,
+        session=None,
+        limit: int = 32,
+    ) -> None:
+        from datetime import UTC, datetime
+
+        from sqlalchemy import text
+
+        bounded = max(1, min(limit, 256))
+
+        def purge(sess) -> None:
+            sess.execute(
+                text("SELECT set_config('app.current_tenant_id', :tid, true)"),
+                {"tid": str(tenant_id)},
+            )
+            sess.execute(
+                text(
+                    """
+                    DELETE FROM aiuditor_content_reviews
+                    WHERE ctid IN (
+                        SELECT ctid FROM aiuditor_content_reviews
+                        WHERE expires_at < :now
+                        LIMIT :limit
+                    )
+                    """
+                ),
+                {'now': datetime.now(UTC), 'limit': bounded},
+            )
+
+        if session is not None:
+            purge(session)
+            return
+        try:
+            active = _active_sql_session()
+            if active is not None:
+                with active.begin_nested():
+                    purge(active)
+                return
+            with self._session_factory() as scoped:
+                purge(scoped)
+                scoped.commit()
         except Exception as exc:
             raise PersistUnavailable(PERSIST_UNAVAILABLE) from exc
 

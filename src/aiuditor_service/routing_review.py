@@ -31,12 +31,12 @@ def _rule_flags(
     from aiuditor_service.content_review.explanations import flag_for_category
     from aiuditor_service.content_review.flag_ids import deterministic_flag_id
     from aiuditor_service.content_review.mode import exposes_flags
-    from aiuditor_service.rules import public_flags
+    from aiuditor_service.rules import review_flag_rules
 
     if not exposes_flags():
         return []
     flags: list[ReviewFlag] = []
-    for rule in public_flags(tenant, purpose=purpose, prompt_class=prompt_class):
+    for rule in review_flag_rules(tenant, purpose=purpose, prompt_class=prompt_class):
         meta = flag_for_category(rule.prompt_class)
         if meta is None:
             continue
@@ -140,6 +140,7 @@ def review(store, tenant, envelope):
             tenant_id=tenant,
             envelope=envelope,
             policy_id=policy_id,
+            heuristic_sensitivity=heuristic.sensitivity,
         )
         if exposes_flags() and heuristic.action == 'block':
             verdict = ReviewVerdict(
