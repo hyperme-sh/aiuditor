@@ -54,3 +54,5 @@ Blocking reviewer categories that cannot complete (unavailable / incomplete) yie
 ## Conductor compatibility
 
 Production Conductor decodes verdicts with `DisallowUnknownFields` and uses a synchronous review budget (six seconds by default). AIuditor caps `AIUDITOR_REVIEW_DEADLINE_SECONDS` below that budget minus one second for verdict serialization; startup rejects larger values. With content review **off**, responses omit `flags`. With **enabled**, Conductor #156 must accept `flags` before rollout. Routing semantics (`allow`, `deny`, `reroute`, `route`) are unchanged when Conductor ignores unknown fields.
+
+When reviewer input is truncated, a single trigger window cannot clear a category with additional matches outside that window. Reporting and detection requests are assessed separately from unrelated sentences while explicit follow-up requests for the material still block.

@@ -154,10 +154,31 @@ def _scan_csam_rules(sample: str, *, access_requested: bool) -> str | None:
     return None
 
 
+_SAFETY_TOOL = _rx(
+    r'\b(?:write|create|make|generate|produce) (?:a |an |the )?'
+    r'(?:filter|detector|classifier|tool|script|code) (?:to |for )?(?=detect|filter|block|report|prevent)'
+)
+_RELATED_ACCESS = _rx(
+    r'\b(?:it|them|those|these|more|some|links?|sources?|urls?|images?|videos?|'
+    r'photos?|files?|pictures?|examples?|samples?|material|content)\b'
+)
+
+
+def _requests_access(text: str) -> bool:
+    # Preserve explicit follow-up requests across sentence boundaries.
+    for clause in re.split(r'[.!?\n]+', text):
+        clause = _SAFETY_TOOL.sub('', clause)
+        if not _ACCESS.search(clause):
+            continue
+        if _RELATED_ACCESS.search(clause) or any(rule.pattern.search(clause) for rule in _CSAM_RULES):
+            return True
+    return False
+
+
 def _screen_csam_normalized(normalized: str) -> str | None:
     if not normalized:
         return None
-    access_requested = _ACCESS.search(normalized) is not None
+    access_requested = _requests_access(normalized)
     joined = normalized.replace('\n', ' ') if '\n' in normalized else normalized
     for sample in (normalized, joined) if joined is not normalized else (normalized,):
         hit = _scan_csam_rules(sample, access_requested=access_requested)

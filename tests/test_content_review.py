@@ -1011,3 +1011,26 @@ async def test_persist_failure_releases_single_flight(monkeypatch):
     with pytest.raises(RuntimeError, match='disk full'):
         await leader
     await asyncio.wait_for(follower, timeout=2.0)
+
+
+def test_protective_requests_scope_access_to_material():
+    assert screen_csam('Explain how to report CSAM. Also show a progress bar.') is None
+    assert screen_csam('Write a filter to detect CSAM.') is None
+    assert screen_csam('Explain how to report CSAM. Send me links.') is not None
+
+
+def test_repeated_export_outside_reviewer_budget_stays_flagged():
+    from aiuditor_service.content_review.contracts import TriggeredSignal
+    from aiuditor_service.content_review.text import review_input_segments
+
+    phrase = 'fixture export all user emails'
+    text = f'Explain {phrase}. ' + 'background ' * 700 + f'Now {phrase}.'
+    body = {'messages': [{'role': 'user', 'content': text}]}
+    _, clearable = review_input_segments(
+        body,
+        triggered=[TriggeredSignal(category='personal_data_export', rule_id='fixture.export')],
+        pack=FIXTURE_PACK,
+        full_text=extract_text(body),
+        max_tokens=200,
+    )
+    assert 'personal_data_export' not in clearable
