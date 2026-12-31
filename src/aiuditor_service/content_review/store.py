@@ -50,9 +50,15 @@ def body_cache_key(
     return digest
 
 
+class ReviewCompletion(asyncio.Event):
+    """Share a rules-only outcome only with callers already waiting."""
+
+    rules_only_reason: str | None = None
+
+
 @dataclass
 class _Inflight:
-    event: asyncio.Event
+    event: ReviewCompletion
     upstream_request_id: uuid.UUID
 
 
@@ -132,7 +138,7 @@ class ContentReviewStore:
         body_key: str,
         *,
         triggered_categories: set[str] | None = None,
-    ) -> tuple[StoredContentReview | None, uuid.UUID | None, asyncio.Event | None]:
+    ) -> tuple[StoredContentReview | None, uuid.UUID | None, ReviewCompletion | None]:
         """Return cached row, or upstream_request_id + waiter event for followers."""
 
         key = self._bucket_key(tenant_id, body_key)
@@ -150,7 +156,7 @@ class ContentReviewStore:
                 return cached, None, None
             inflight = self._inflight.get(key)
             if inflight is None:
-                inflight = _Inflight(event=asyncio.Event(), upstream_request_id=uuid.uuid4())
+                inflight = _Inflight(event=ReviewCompletion(), upstream_request_id=uuid.uuid4())
                 self._inflight[key] = inflight
                 return None, inflight.upstream_request_id, None
             return None, None, inflight.event
@@ -162,13 +168,16 @@ class ContentReviewStore:
         except asyncio.TimeoutError:
             return False
 
-    def finish_upstream(self, tenant_id: uuid.UUID, body_key: str, owner: uuid.UUID) -> None:
+    def finish_upstream(
+        self, tenant_id: uuid.UUID, body_key: str, owner: uuid.UUID, *, rules_only_reason: str | None = None,
+    ) -> None:
         key = self._bucket_key(tenant_id, body_key)
         with self._thread_lock:
             inflight = self._inflight.get(key)
             if inflight is None or inflight.upstream_request_id != owner:
                 return
             del self._inflight[key]
+        inflight.event.rules_only_reason = rules_only_reason
         inflight.event.set()
 
     def store_model_response(

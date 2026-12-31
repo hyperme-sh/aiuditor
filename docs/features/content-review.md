@@ -122,3 +122,5 @@ sum by (review_class, sensitivity, pack_revision) (rate(aiuditor_review_filter_t
 /
 sum by (review_class, sensitivity, pack_revision) (rate(aiuditor_review_filter_total[5m]))
 ```
+
+Concurrent waiters share a deterministic-only reason only during the active call. Each fallback produces its own notice, and a later request can seek a funded reviewer again. For long inputs the reviewer receives blocking trigger passages before advisory ones, with remaining space for recent user and tool context under the existing estimated token budget.

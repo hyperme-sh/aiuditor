@@ -432,9 +432,13 @@ async def apply_content_review(
         body_key,
         triggered_categories=triggered_categories,
     )
+    fallback_reason = None
     if peer_event is not None:
-        await state.store.wait_for_peer(peer_event, timeout=deadline_secs)
-        cached = state.store.read(tenant_id, body_key)
+        completed = await state.store.wait_for_peer(peer_event, timeout=deadline_secs)
+        if completed:
+            fallback_reason = peer_event.rules_only_reason
+            if fallback_reason is None:
+                cached = state.store.read(tenant_id, body_key)
     if cached is not None and state.store.cache_covers_triggered(cached, triggered_categories):
         metrics.REUSE.labels(review_class, cached.status).inc()
         if cached.status == 'decided':
@@ -443,7 +447,7 @@ async def apply_content_review(
             )
         else:
             ai_response = AiServiceReviewResponse(request_id=cached.upstream_request_id, status=cached.status)
-    elif peer_event is not None:
+    elif peer_event is not None and fallback_reason is None:
         ai_response = AiServiceReviewResponse(request_id=uuid.uuid4(), status='unavailable')
     elif state.caller is not None and leader_upstream is not None:
         leader_upstream_id = leader_upstream
@@ -461,28 +465,8 @@ async def apply_content_review(
                 deadline_at=deadline, tenant_id=tenant_id,
             )
             if ai_response.status == 'deterministic_only':
-                rules_verdict, rules_outcome = _rules_only_verdict(
-                    heuristic=heuristic,
-                    triggered_categories=triggered_categories,
-                    state=state,
-                    enabled=enabled,
-                    customer=customer,
-                    assessed=assessed,
-                    combined_rule_flags=combined_rule_flags,
-                )
-                notice = _rules_only_notice(
-                    reason=_rules_only_reason(ai_response.reason),
-                    review_class=review_class,
-                    request_id=leader_upstream_id,
-                    subject=subject,
-                    policy_version=policy_version,
-                    heuristic_version=heuristic_version,
-                    model_config_version=model_version,
-                    outcome=rules_outcome,
-                    triggered_categories=triggered_categories,
-                )
-                return rules_verdict, notice
-            if ai_response.status == 'decided' and ai_response.result is None:
+                fallback_reason = _rules_only_reason(ai_response.reason)
+            elif ai_response.status == 'decided' and ai_response.result is None:
                 cached = state.store.read(tenant_id, body_key)
                 if cached and cached.status == 'decided' and state.store.cache_covers_triggered(cached, triggered_categories):
                     findings = [f for f in cached.findings if f.category in triggered_categories]
@@ -494,20 +478,24 @@ async def apply_content_review(
                     findings = list(received)
                 else:
                     ai_response = AiServiceReviewResponse(request_id=leader_upstream_id, status='unavailable')
-            if ai_response.status != 'decided':
+            if ai_response.status in {'unavailable', 'refused'}:
                 # Never trust findings or free-form reasons attached to a fallback.
                 ai_response = AiServiceReviewResponse(request_id=leader_upstream_id, status=ai_response.status)
-            if ai_response.result is not None or ai_response.status != 'decided':
+            if fallback_reason is None and (ai_response.result is not None or ai_response.status != 'decided'):
                 state.store.store_model_response(
                     tenant_id=tenant_id, body_key=body_key, upstream_request_id=leader_upstream_id,
                     response=ai_response, policy_version=policy_version, heuristic_version=heuristic_version,
                     prompt_version=prompt_version, model_config_version=model_version,
                 )
         finally:
-            state.store.finish_upstream(tenant_id, body_key, leader_upstream_id)
-    else:
-        if leader_upstream is not None:
-            state.store.finish_upstream(tenant_id, body_key, leader_upstream)
+            state.store.finish_upstream(
+                tenant_id, body_key, leader_upstream_id, rules_only_reason=fallback_reason,
+            )
+    elif leader_upstream is not None:
+        fallback_reason = 'no_qualifying_reviewer'
+        state.store.finish_upstream(tenant_id, body_key, leader_upstream, rules_only_reason=fallback_reason)
+
+    if fallback_reason is not None:
         rules_verdict, rules_outcome = _rules_only_verdict(
             heuristic=heuristic,
             triggered_categories=triggered_categories,
@@ -518,7 +506,7 @@ async def apply_content_review(
             combined_rule_flags=combined_rule_flags,
         )
         notice = _rules_only_notice(
-            reason='no_qualifying_reviewer',
+            reason=fallback_reason,
             review_class=review_class,
             request_id=leader_upstream if leader_upstream is not None else uuid.uuid4(),
             subject=subject,

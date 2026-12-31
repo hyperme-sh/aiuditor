@@ -137,3 +137,59 @@ async def test_rules_only_metrics_follow_commit(monkeypatch):
         await review_async(request, store, tenant, request_for(FLAG))
     assert count(metrics.RULES_ONLY, CLASS, 'allow_flagged') == before + 1
     assert len(persist.rows['service_outbox'][str(tenant)]) == 1
+
+
+async def test_rules_only_followers_get_independent_notices_without_caching():
+    caller = StubCaller(AiServiceReviewResponse(
+        request_id=uuid.uuid4(), status='deterministic_only', reason='review_funding_exhausted',
+    ))
+    state = pipeline.ContentReviewState(caller, ContentReviewStore(), FIXTURE_PACK)
+    tenant = uuid.uuid4()
+    results = await asyncio.gather(*(review(state, tenant, request_for(BLOCK)) for _ in range(3)))
+    assert caller.calls == 1
+    assert all(verdict.action == 'deny' and notice.reason == 'review_funding_exhausted'
+               for verdict, notice in results)
+    assert len({notice.request_id for _, notice in results}) == 3
+    await review(state, tenant, request_for(BLOCK))
+    assert caller.calls == 2
+
+
+async def test_review_deadline_cancels_stalled_call(monkeypatch):
+    class Stalled:
+        calls = 0
+
+        async def review(self, **kwargs):
+            self.calls += 1
+            await asyncio.Event().wait()
+
+    monkeypatch.setattr(pipeline, 'review_deadline_seconds', lambda: 0.04)
+    caller = Stalled()
+    state = pipeline.ContentReviewState(caller, ContentReviewStore(), FIXTURE_PACK)
+    tenant = uuid.uuid4()
+    for _ in range(2):
+        verdict, notice = await asyncio.wait_for(review(state, tenant, request_for(BLOCK)), timeout=2)
+        assert verdict.action == 'deny'
+        assert notice is None
+    assert caller.calls == 1
+
+
+def test_long_input_prioritizes_blocking_passages_and_recent_turns():
+    body = {'messages': [
+        {'role': 'assistant', 'content': 'background ' * 1600},
+        {'role': 'user', 'content': FLAG},
+        {'role': 'assistant', 'content': 'separator ' * 180},
+        {'role': 'user', 'content': BLOCK},
+        {'role': 'assistant', 'content': 'background ' * 200},
+        {'role': 'user', 'content': 'latest request'},
+        {'role': 'tool', 'content': 'latest result'},
+    ]}
+    text = pipeline.extract_text(body)
+    signals = pipeline.filter_text(text, FIXTURE_PACK).triggered
+    review_input, _ = pipeline._review_input(
+        list(reversed(signals)), body, pack=FIXTURE_PACK, full_text=text,
+    )
+    segments = review_input['segments']
+    assert BLOCK in segments[0]['text']
+    assert FLAG in segments[1]['text']
+    assert [segment['text'] for segment in segments[-2:]] == ['latest request', 'latest result']
+    assert sum((len(segment['text']) + 3) // 4 for segment in segments) <= 2000
