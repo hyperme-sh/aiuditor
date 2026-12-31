@@ -1,5 +1,6 @@
 import uuid
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
+from sqlalchemy.ext.asyncio import AsyncSession
 from datetime import UTC, datetime, timedelta
 
 from aiuditor_service.persist import SqlPersistSession, _SCOPE
@@ -23,43 +24,40 @@ class _FakeSyncSession:
         yield
 
 
-class _FakeAsyncSession:
-  def __init__(self, sync_session):
-      self.sync_session = sync_session
+    def begin(self):
+        return nullcontext()
 
 
-def test_get_content_review_reuses_request_session(monkeypatch):
+def test_cache_uses_sync_owner_sessions_with_async_request_bound():
     sync = _FakeSyncSession()
-    token = set_db_session(_FakeAsyncSession(sync))
-    factory_calls = []
-    persist = SqlPersistSession(session_factory=lambda: factory_calls.append(1))
+    token = set_db_session(AsyncSession())
+    persist = SqlPersistSession(session_factory=lambda: nullcontext(sync))
     try:
         tid = uuid.uuid4()
         persist.get_content_review(tid, 'cache-key')
         assert sync.get_calls == 1
-        assert factory_calls == []
-    finally:
-        reset_db_session(token)
-
-
-def test_upsert_content_review_reuses_request_session(monkeypatch):
-    sync = _FakeSyncSession()
-    token = set_db_session(_FakeAsyncSession(sync))
-    factory_calls = []
-    persist = SqlPersistSession(session_factory=lambda: factory_calls.append(1))
-    try:
-        tid = uuid.uuid4()
         persist.upsert_content_review(
-            tid,
-            'cache-key',
-            uuid.uuid4(),
-            datetime.now(UTC) + timedelta(minutes=10),
+            tid, 'cache-key', uuid.uuid4(), datetime.now(UTC) + timedelta(minutes=10),
             {'status': 'decided'},
         )
-        assert factory_calls == []
         assert len(sync.executed) >= 2
+        before = len(sync.executed)
+        persist.purge_expired_content_reviews(tid)
+        assert len(sync.executed) > before
+        assert _SCOPE.get() is None
     finally:
         reset_db_session(token)
+
+
+def test_cache_reuses_scoped_sync_owner_session():
+    sync = _FakeSyncSession()
+    token = _SCOPE.set(sync)
+    try:
+        persist = SqlPersistSession(session_factory=None)
+        persist.get_content_review(uuid.uuid4(), 'cache-key')
+        assert sync.get_calls == 1
+    finally:
+        _SCOPE.reset(token)
 
 
 def test_memory_cache_keeps_datetime_expiry_across_writes():

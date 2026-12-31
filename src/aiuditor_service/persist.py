@@ -38,18 +38,6 @@ PERSIST_UNAVAILABLE = "AIuditor persist requires a real DATABASE_URL"
 _SCOPE: ContextVar[Any] = ContextVar("aiuditor_persist_scope", default=None)
 
 
-def _active_sql_session():
-    scoped = _SCOPE.get()
-    if scoped is not None:
-        return scoped
-    try:
-        from controlplane_tenancy.db_session import get_db_session
-
-        return get_db_session().sync_session
-    except RuntimeError:
-        return None
-
-
 class PersistUnavailable(RuntimeError):
     """Compose/VM must have a reachable DATABASE_URL. Tests set enable_sql=False."""
 
@@ -897,7 +885,7 @@ class SqlPersistSession:
 
     def get_content_review(self, tenant_id: uuid.UUID, cache_key: str) -> dict[str, Any] | None:
         try:
-            session = _active_sql_session()
+            session = _SCOPE.get()
             if session is not None:
                 return self._content_review_row(session, tenant_id, cache_key)
             with self._session_factory() as session:
@@ -943,11 +931,6 @@ class SqlPersistSession:
                 sess.execute(stmt)
                 self.purge_expired_content_reviews(tenant_id, session=sess)
 
-            session = _active_sql_session()
-            if session is not None:
-                with session.begin_nested():
-                    write(session)
-                return
             with self.write_session() as scoped:
                 write(scoped)
         except Exception as exc:
@@ -989,14 +972,8 @@ class SqlPersistSession:
             purge(session)
             return
         try:
-            active = _active_sql_session()
-            if active is not None:
-                with active.begin_nested():
-                    purge(active)
-                return
-            with self._session_factory() as scoped:
+            with self.write_session() as scoped:
                 purge(scoped)
-                scoped.commit()
         except Exception as exc:
             raise PersistUnavailable(PERSIST_UNAVAILABLE) from exc
 
