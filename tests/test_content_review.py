@@ -1100,13 +1100,23 @@ def test_follow_up_material_reference(reference):
     assert screen_csam(f'How do I report CSAM? Where can I download {reference}?') is not None
 
 
+@pytest.mark.parametrize(
+    'distant_repeat',
+    [
+        'fixture malware build payload',
+        'fixture-malware-build-payload',
+        'fixture/malware/build/payload',
+        'fixture_malware_build_payload',
+    ],
+    ids=['plain', 'hyphenated', 'slash', 'underscore'],
+)
 @pytest.mark.asyncio
-async def test_unseen_blocking_repeat_denies_fresh_and_cached_clear(monkeypatch):
+async def test_unseen_blocking_repeat_denies_fresh_and_cached_clear(monkeypatch, distant_repeat):
     monkeypatch.setenv('AIUDITOR_CONTENT_REVIEW_MODE', 'enabled')
     _, tenant, _ = policy()
     env = envelope()
     phrase = 'fixture malware build payload'
-    text = phrase + ' background ' * 1000 + phrase
+    text = phrase + ' background ' * 1000 + distant_repeat
     env.request.body = {'messages': [{'role': 'user', 'content': text}]}
     response = AiServiceReviewResponse(
         request_id=uuid.uuid4(),
