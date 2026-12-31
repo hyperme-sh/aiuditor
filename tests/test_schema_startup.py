@@ -141,6 +141,7 @@ def test_installed_event_factory_uses_owned_outbox_without_a_legacy_database():
     [
         ('aiuditor_0073_additive', {'aiuditor_policies'}, None),
         ('aiuditor_0073_additive', set(), 'missing tables'),
+        ('aiuditor_0072_fixture', {'aiuditor_policies'}, 'not newer'),
         ('aiuditor_0071_different', {'aiuditor_policies'}, 'not newer'),
         ('aiuditor_0053_unknown', {'aiuditor_policies'}, 'not newer'),
         ('payment_9999_foreign', {'aiuditor_policies'}, 'not this owner chain'),

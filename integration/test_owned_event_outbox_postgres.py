@@ -35,16 +35,26 @@ def test_owned_event_factory_rollback_rls_and_retry(isolated_owner_db):
         publisher = resolve_event_publisher(service_name='aiuditor', service_bus_connection_string=None, database_url=url)
         assert isinstance(publisher, OwnedOutboxPublisher)
         policy = ApprovalPolicy(id=uuid.uuid4(), tenant_id=tenant, purpose='chat', disposition='hold', created_at=datetime.now(UTC))
+
+        def publish(db):
+            return publisher.publish_in_session(
+                db, tenant_id=tenant, event_type=POLICY_CREATED_V1,
+                payload=policy.to_event_payload(), correlation_id=str(policy.id),
+            )
+
         with Session(source) as db:
             db.execute(text("SELECT set_config('app.current_tenant_id',:tid,true)"), {'tid': str(tenant)})
-            publisher.publish_in_session(db, tenant_id=tenant, event_type=POLICY_CREATED_V1, payload=policy.to_event_payload())
+            rolled_back_id = publish(db)
             db.rollback()
         with admin.connect() as db:
             assert db.scalar(text('SELECT count(*) FROM public.service_outbox')) == 0
             assert db.scalar(text('SELECT count(*) FROM public.service_tenants')) == 0
         with Session(source) as db, db.begin():
             db.execute(text("SELECT set_config('app.current_tenant_id',:tid,true)"), {'tid': str(tenant)})
-            event_id = publisher.publish_in_session(db, tenant_id=tenant, event_type=POLICY_CREATED_V1, payload=policy.to_event_payload())
+            event_id = publish(db)
+            assert event_id == rolled_back_id
+            retry_id = publish(db)
+            assert retry_id == event_id
         with source.begin() as db:
             db.execute(text("SELECT set_config('app.current_tenant_id',:tid,true)"), {'tid': str(different)})
             assert db.scalar(text('SELECT count(*) FROM public.service_outbox')) == 0
@@ -62,6 +72,7 @@ def test_owned_event_factory_rollback_rls_and_retry(isolated_owner_db):
         assert relay_batch(source, tenant, delivery) == 0
         assert len(attempts) == 2 and attempts[0] == attempts[1]
         assert attempts[0][0] == event_id
+        assert attempts[0][1]['correlation_id'] == str(policy.id)
         with admin.connect() as db:
             assert db.scalar(text('SELECT delivered_at IS NOT NULL FROM public.service_outbox WHERE id=:id'), {'id': event_id}) is True
     finally:

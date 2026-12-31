@@ -61,11 +61,12 @@ and a rebuilt source distribution. Wheel runtime bytes must match source.
 Upstreams are mocked and persistence is in-memory. The shared marketplace setting
 check uses installed dependencies instead of searching neighboring source trees.
 
-`integration/` qualifies PostgreSQL through the registered `aiuditor-installed`
-central nightly adapter against main. Infra provisions and removes the disposable
-PostgreSQL server; the existing owner harness provisions its isolated schema and
-records per-case results. PRs run unit/contract checks and the scoped container
-startup check. Do not run or dispatch the full suite manually.
+The hourly [Spanopticon integration workflow](https://github.com/hyperme-sh/spanopticon/actions/workflows/spanopticon-integration.yml)
+runs `integration/` against disposable PostgreSQL using the latest numeric AIuditor
+release tag. Check the `aiuditor-postgres` job for the tag, source commit, suite
+count and both rules-only outbox results (commit and rollback). PRs run unit and
+contract checks and the scoped container startup check. Do not run or dispatch
+the full suite manually.
 
 The canonical AIuditor migration bundle ships in the runtime wheel under
 `aiuditor_service/migration_bundle`; `migrations/aiuditor` retains review copies.

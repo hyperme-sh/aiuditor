@@ -210,8 +210,8 @@ def test_witness_checks_schema_with_select_only_role(isolated_owner_db, monkeypa
     try:
         with admin.begin() as db:
             if state == 'ahead':
-                db.execute(text('CREATE TABLE aiuditor_0072_additive (id integer PRIMARY KEY)'))
-                db.execute(text("UPDATE public.alembic_version_aiuditor SET version_num='aiuditor_0072_additive'"))
+                db.execute(text('CREATE TABLE aiuditor_future_additive (id integer PRIMARY KEY)'))
+                db.execute(text("UPDATE public.alembic_version_aiuditor SET version_num='aiuditor_9999_future'"))
             if state == 'missing_table':
                 db.execute(text('DROP TABLE aiuditor_parent_snapshots'))
             db.execute(text(f'CREATE ROLE "{role}" NOLOGIN NOSUPERUSER NOBYPASSRLS'))
@@ -309,13 +309,13 @@ def test_explicit_runtime_verification_uses_fresh_owner_and_no_metadata_writes(i
             if state == 'outdated':db.execute(text("UPDATE public.alembic_version_aiuditor SET version_num='aiuditor_0053_baseline'"))
             if state.startswith('ahead'):
                 db.execute(text('ALTER TABLE public.aiuditor_policies ADD COLUMN future_label text'))
-                db.execute(text("UPDATE public.alembic_version_aiuditor SET version_num='aiuditor_0072_fixture'"))
+                db.execute(text("UPDATE public.alembic_version_aiuditor SET version_num='aiuditor_9999_future'"))
             if state == 'foreign_revision':
                 db.execute(text("UPDATE public.alembic_version_aiuditor SET version_num='payment_9999_foreign'"))
             if state == 'unknown_older':
                 db.execute(text("UPDATE public.alembic_version_aiuditor SET version_num='aiuditor_0053_unknown'"))
             if state == 'ambiguous_revision':
-                db.execute(text("INSERT INTO public.alembic_version_aiuditor VALUES ('aiuditor_0072_fixture')"))
+                db.execute(text("INSERT INTO public.alembic_version_aiuditor VALUES ('aiuditor_9999_future')"))
             if state == 'empty_revision':
                 db.execute(text('DELETE FROM public.alembic_version_aiuditor'))
             if state in ('missing_table', 'ahead_missing_table'):
@@ -376,6 +376,7 @@ def test_explicit_runtime_verification_uses_fresh_owner_and_no_metadata_writes(i
             assert schema_startup.main() == 0
         else:
             match = {
+                'ahead_version_write': 'tenant and migration metadata must be read only',
                 'foreign_revision': 'not this owner chain',
                 'unknown_older': 'not newer than image',
             }.get(state, 'runtime:')
