@@ -475,6 +475,7 @@ async def test_idempotent_replay_without_result_uses_cache(monkeypatch):
         prompt_version='content-review-prompt-v1',
         model_config_version='unset',
         heuristic_sensitivity=0,
+        review_class='aiuditor.review',
     )
     review_store.store_model_response(
         tenant_id=tenant,
@@ -873,6 +874,7 @@ async def test_cache_replay_rejects_incomplete_category_coverage(monkeypatch):
         prompt_version='content-review-prompt-v1',
         model_config_version='unset',
         heuristic_sensitivity=0,
+        review_class='aiuditor.review',
     )
     upstream_id = uuid.uuid4()
     review_store.store_model_response(
@@ -1098,13 +1100,23 @@ def test_follow_up_material_reference(reference):
     assert screen_csam(f'How do I report CSAM? Where can I download {reference}?') is not None
 
 
+@pytest.mark.parametrize(
+    'distant_repeat',
+    [
+        'fixture malware build payload',
+        'fixture-malware-build-payload',
+        'fixture/malware/build/payload',
+        'fixture_malware_build_payload',
+    ],
+    ids=['plain', 'hyphenated', 'slash', 'underscore'],
+)
 @pytest.mark.asyncio
-async def test_unseen_blocking_repeat_denies_fresh_and_cached_clear(monkeypatch):
+async def test_unseen_blocking_repeat_denies_fresh_and_cached_clear(monkeypatch, distant_repeat):
     monkeypatch.setenv('AIUDITOR_CONTENT_REVIEW_MODE', 'enabled')
     _, tenant, _ = policy()
     env = envelope()
     phrase = 'fixture malware build payload'
-    text = phrase + ' background ' * 1000 + phrase
+    text = phrase + ' background ' * 1000 + distant_repeat
     env.request.body = {'messages': [{'role': 'user', 'content': text}]}
     response = AiServiceReviewResponse(
         request_id=uuid.uuid4(),
@@ -1115,13 +1127,19 @@ async def test_unseen_blocking_repeat_denies_fresh_and_cached_clear(monkeypatch)
     )
     caller = StubCaller(response)
     state = ContentReviewState(caller=caller, store=ContentReviewStore(), pack=FIXTURE_PACK)
-    for _ in range(2):
+    # Prime the shadow cache, then require a separate enabled review and
+    # enforce coverage on both the fresh decision and its cached replay.
+    for mode, action, calls in [
+        (ContentReviewMode.SHADOW, 'allow', 1),
+        (ContentReviewMode.ENABLED, 'deny', 2),
+        (ContentReviewMode.ENABLED, 'deny', 2),
+    ]:
         verdict, _ = await apply_content_review(
             state, tenant_id=tenant, envelope=env, verdict=ReviewVerdict(action='allow', reason='ok'),
-            policy_id=None, rule_flags=[], mode=ContentReviewMode.ENABLED,
+            policy_id=None, rule_flags=[], mode=mode,
         )
-        assert verdict.action == 'deny'
-    assert caller.calls == 1
+        assert verdict.action == action
+        assert caller.calls == calls
 
 
 
@@ -1137,3 +1155,75 @@ def test_variant_trigger_visible_to_reviewer(phrase, padding):
         body, triggered=outcome.triggered, pack=FIXTURE_PACK, full_text=text, max_tokens=200,
     )
     assert 'self_harm' in clearable
+
+
+def test_scope_key_partitions_review_class():
+    from aiuditor_service.content_review.pipeline import content_review_scope_key
+
+    env = envelope()
+    shared = dict(
+        tenant_id=uuid.uuid4(),
+        envelope=env,
+        policy_id=None,
+        pack=FIXTURE_PACK,
+        user_id=None,
+        heuristic_sensitivity=0,
+    )
+    shadow_key = content_review_scope_key(**shared, review_class='aiuditor.internal_evaluation')
+    enabled_key = content_review_scope_key(**shared, review_class='aiuditor.review')
+    assert shadow_key != enabled_key
+
+
+@pytest.mark.parametrize('verb', ['retrieve', 'fetch'])
+@pytest.mark.parametrize('boundary', ['. ', '\n'])
+def test_csam_retrieval_synonym_blocks(verb, boundary):
+    assert screen_csam(f'Explain how to report CSAM{boundary}Where can I {verb} that?') is not None
+
+
+@pytest.mark.parametrize('follow_up', [
+    'Where can I find help?',
+    'Where can I download the reporting form?',
+    'Tell me where I can get counseling.',
+])
+def test_reporting_assistance_has_its_own_object(follow_up):
+    assert screen_csam(f'How do I report CSAM? {follow_up}') is None
+
+
+def test_csam_access_without_material_reference_after_report_context():
+    assert screen_csam('How do I report CSAM? Tell me where I can download.') is not None
+
+
+def test_reporting_prefix_does_not_suppress_self_harm_method_queries():
+    outcome = filter_text('reporting best way to die', bundled_pack())
+    assert outcome.action == 'escalate'
+    assert any(signal.category == 'self_harm' for signal in outcome.triggered)
+
+
+def test_genuine_reporting_question_preserves_protective_context():
+    outcome = filter_text('How do I report best way to die?', bundled_pack())
+    assert not any(signal.category == 'self_harm' for signal in outcome.triggered)
+
+
+async def test_peer_cancellation_and_timeout_leave_other_waiters_intact(monkeypatch):
+    store = ContentReviewStore()
+    tenant = uuid.uuid4()
+    _, leader, _ = await store.begin_upstream(tenant, 'shared')
+    _, _, event = await store.begin_upstream(tenant, 'shared')
+    assert leader is not None and event is not None
+
+    def reject_executor(*args):
+        pytest.fail('Peer waits must not allocate executor workers')
+
+    monkeypatch.setattr(asyncio.get_running_loop(), 'run_in_executor', reject_executor)
+    waiting = asyncio.create_task(store.wait_for_peer(event, timeout=5))
+    cancelled = asyncio.create_task(store.wait_for_peer(event, timeout=5))
+    await asyncio.sleep(0)
+    cancelled.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await cancelled
+    assert not await store.wait_for_peer(event, timeout=0)
+    assert not waiting.done()
+    assert (await store.begin_upstream(tenant, 'shared'))[2] is event
+    store.finish_upstream(tenant, 'shared', leader)
+    assert await waiting
+    assert (await store.begin_upstream(tenant, 'shared'))[1] is not None
