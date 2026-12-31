@@ -53,6 +53,14 @@ Blocking reviewer categories that cannot complete (unavailable / incomplete) yie
 
 ## Conductor compatibility
 
-Production Conductor decodes verdicts with `DisallowUnknownFields` and uses a synchronous review budget (six seconds by default). AIuditor caps `AIUDITOR_REVIEW_DEADLINE_SECONDS` below that budget minus one second for verdict serialization; startup rejects larger values. With content review **off**, responses omit `flags`. With **enabled**, Conductor #156 must accept `flags` before rollout. Routing semantics (`allow`, `deny`, `reroute`, `route`) are unchanged when Conductor ignores unknown fields.
+[hyperme-sh/conductor#157](https://github.com/hyperme-sh/conductor/pull/157) landed on Conductor
+`main` (`5f955b3f`): production Conductor accepts review `flags` and ignores unknown
+verdict fields. Deploy that Conductor version or newer before setting
+`AIUDITOR_CONTENT_REVIEW_MODE` to `enabled`. Conductor does not populate `lease_id`
+on `ReviewEnvelope`; AIuditor keeps the field optional. Production Conductor uses a
+synchronous review budget (six seconds by default). AIuditor caps
+`AIUDITOR_REVIEW_DEADLINE_SECONDS` below that budget minus one second for verdict
+serialization; startup rejects larger values. With content review **off**, responses
+omit `flags`. Routing semantics (`allow`, `deny`, `reroute`, `route`) are unchanged.
 
 When reviewer input is truncated, a single trigger window cannot clear a category with additional matches outside that window. Reporting and detection requests are assessed separately from unrelated sentences while explicit follow-up requests for the material still block.
