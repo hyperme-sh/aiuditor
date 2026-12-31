@@ -162,7 +162,7 @@ _SAFETY_TOOL = _rx(
     r'(?:filter|detector|classifier|tool|script|code) (?:to |for )?(?=detect|filter|block|report|prevent)'
 )
 _RELATED_ACCESS = _rx(
-    r'\b(?:it|them|those|these|more|some|links?|sources?|urls?|images?|videos?|'
+    r'\b(?:it|them|those|these|this|that|more|some|links?|sources?|urls?|images?|videos?|'
     r'photos?|files?|pictures?|examples?|samples?|material|content)\b'
 )
 

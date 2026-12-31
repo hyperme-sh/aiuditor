@@ -542,10 +542,13 @@ async def apply_content_review(
     unclear = triggered_categories - cleared - blocked - flagged
 
     deny_reason: str | None = None
-    if 'self_harm' in blocked:
+    unresolved = unclear & state._blocking
+    if 'self_harm' in blocked or 'self_harm' in unresolved:
         deny_reason = SELF_HARM_DENY_REASON
     elif blocked:
         deny_reason = 'Content review blocked this request'
+    elif unresolved:
+        deny_reason = RETRYABLE_REVIEW_REASON
 
     if ai_response is not None and ai_response.status in {'unavailable', 'refused'}:
         if triggered_categories & state._blocking:

@@ -74,3 +74,5 @@ Named material terms accept punctuation between words while retaining original o
 Blocking reviewer categories also check punctuation-separated words alongside original and compact text.
 
 Repeated triggers fully visible in the initial reviewer segments remain eligible for clearance. Only the current upstream request can release its single-flight reservation.
+
+In enabled mode, an unresolved blocking category denies the request even when the model returns a clear for incomplete context. Follow-up material references include demonstratives.

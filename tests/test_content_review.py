@@ -1090,3 +1090,35 @@ def test_repeated_exports_in_visible_prefix_can_be_cleared():
         max_tokens=200,
     )
     assert 'personal_data_export' in clearable
+
+
+
+@pytest.mark.parametrize('reference', ['this', 'that', 'it', 'those', 'these'])
+def test_follow_up_material_reference(reference):
+    assert screen_csam(f'How do I report CSAM? Where can I download {reference}?') is not None
+
+
+@pytest.mark.asyncio
+async def test_unseen_blocking_repeat_denies_fresh_and_cached_clear(monkeypatch):
+    monkeypatch.setenv('AIUDITOR_CONTENT_REVIEW_MODE', 'enabled')
+    _, tenant, _ = policy()
+    env = envelope()
+    phrase = 'fixture malware build payload'
+    text = phrase + ' background ' * 1000 + phrase
+    env.request.body = {'messages': [{'role': 'user', 'content': text}]}
+    response = AiServiceReviewResponse(
+        request_id=uuid.uuid4(),
+        status='decided',
+        result=ReviewResult(findings=[ReviewFinding(category='malware_intrusion', decision='clear')]),
+        attempts=1,
+        usage=ReviewUsage(input_tokens=1, output_tokens=1, cost_usd=Decimal('0')),
+    )
+    caller = StubCaller(response)
+    state = ContentReviewState(caller=caller, store=ContentReviewStore(), pack=FIXTURE_PACK)
+    for _ in range(2):
+        verdict, _ = await apply_content_review(
+            state, tenant_id=tenant, envelope=env, verdict=ReviewVerdict(action='allow', reason='ok'),
+            policy_id=None, rule_flags=[], mode=ContentReviewMode.ENABLED,
+        )
+        assert verdict.action == 'deny'
+    assert caller.calls == 1
