@@ -198,6 +198,14 @@ async def review_async(request, store, tenant, envelope) -> ReviewVerdict:
         )
     elif mode == ContentReviewMode.OFF:
         verdict.flags = None
+    from aiuditor_service.enterprise_context import apply_enterprise_context
+    from aiuditor_service.rules import enterprise_context_enabled
+
+    verdict = apply_enterprise_context(
+        verdict,
+        envelope.enterprise_context,
+        enterprise_deployment=enterprise_context_enabled(),
+    )
     policy = select_policy(store, tenant, purpose=envelope.purpose,
         prompt_class=envelope.routing.job_class, connection_id=envelope.connection_id)
     logger.info('conductor_review %s', json.dumps({

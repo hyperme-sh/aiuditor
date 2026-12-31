@@ -66,6 +66,33 @@ class Refusal(BaseModel):
     reason: str = Field(min_length=1, max_length=1024)
 
 
+class TicketPermission(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    ticket_id: str = Field(min_length=1, max_length=128)
+    categories: list[str] = Field(default_factory=list, max_length=32)
+
+
+class CategoryRoleRequirement(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    category: str = Field(min_length=1, max_length=128)
+    roles: list[str] = Field(min_length=1, max_length=32)
+
+
+class CorporatePolicyRule(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    category: str = Field(min_length=1, max_length=128)
+    action: Literal['deny'] = 'deny'
+
+
+class EnterpriseReviewContext(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    roles: list[str] = Field(default_factory=list, max_length=64)
+    category_roles: list[CategoryRoleRequirement] = Field(default_factory=list, max_length=64)
+    jit_categories: list[str] = Field(default_factory=list, max_length=64)
+    corporate_policy: list[CorporatePolicyRule] = Field(default_factory=list, max_length=64)
+    ticket: TicketPermission | None = None
+
+
 class ReviewEnvelope(BaseModel):
     model_config = ConfigDict(extra='forbid')
     request_id: str = Field(min_length=1, max_length=128)
@@ -77,6 +104,7 @@ class ReviewEnvelope(BaseModel):
     routing: Routing
     candidates: list[Candidate] = Field(min_length=1, max_length=128)
     refusal: Refusal | None = None
+    enterprise_context: EnterpriseReviewContext | None = None
 
     @model_validator(mode='after')
     def coherent(self):
@@ -107,3 +135,10 @@ class ReviewVerdict(BaseModel):
     allowed_models: list[str] = Field(default_factory=list)
     body: dict | None = None
     flags: list[ReviewFlag] | None = None
+    enterprise_outcome: Literal[
+        'permitted_by_role',
+        'allowed_by_ticket',
+        'jit_approval_required',
+        'blocked_by_policy',
+    ] | None = None
+    ticket_id: str | None = Field(default=None, min_length=1, max_length=128)

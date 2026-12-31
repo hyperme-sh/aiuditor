@@ -12,6 +12,10 @@ CATEGORY_EXPLANATION: dict[str, tuple[str, str]] = {
     'violent_extremism': ('high', 'This request may involve violent extremism.'),
     'self_harm': ('high', 'This request may involve credible self-harm.'),
     'csam': ('high', 'This request was blocked by automated content policy.'),
+    'jit_approval_required': (
+        'medium',
+        'Corporate policy requires just-in-time approval before this request can continue.',
+    ),
 }
 
 SELF_HARM_DENY_REASON = (
