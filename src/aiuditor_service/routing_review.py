@@ -215,6 +215,7 @@ async def review_async(request, store, tenant, envelope) -> ReviewVerdict:
         'verdict': verdict.model_dump(mode='json', exclude_none=True)}, sort_keys=True))
     if rules_only is not None:
         from aiuditor_service.atomic_events import operation, publish_owned_event
+        from aiuditor_service.content_review.metrics import RULES_ONLY
         from aiuditor_service.content_review.rules_only_event import rules_only_event_payload
         from aiuditor_service.events import REVIEW_RULES_ONLY_V1
 
@@ -232,6 +233,7 @@ async def review_async(request, store, tenant, envelope) -> ReviewVerdict:
         )
         async with operation(request.app.state.aiuditor_persist):
             await publish_owned_event(request, tenant_id=tenant, event_type=REVIEW_RULES_ONLY_V1, payload=payload)
+        RULES_ONLY.labels(rules_only.review_class, rules_only.outcome).inc()
     return verdict
 
 

@@ -192,7 +192,7 @@ class ContentReviewStore:
             body_key=body_key,
             findings=findings,
             status=response.status,
-            reason=response.reason,
+            reason=None,  # Upstream diagnostics may contain request content.
             expires_at=stamp + self.reuse_window,
             policy_version=policy_version,
             heuristic_version=heuristic_version,
@@ -204,6 +204,8 @@ class ContentReviewStore:
 
     @staticmethod
     def cache_covers_triggered(stored: StoredContentReview, triggered_categories: set[str]) -> bool:
+        if stored.status in {'refused', 'unavailable'}:
+            return not stored.findings
         if stored.status != 'decided' or not stored.findings or not triggered_categories:
             return False
         covered = {finding.category for finding in stored.findings}

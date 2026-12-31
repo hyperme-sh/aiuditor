@@ -71,7 +71,7 @@ _DEFAULT_SEGMENT_BUDGET = 2000
 
 
 def _estimate_tokens(text: str) -> int:
-    return max(1, len(text) // 4)
+    return max(1, (len(text) + 3) // 4)
 
 
 def message_segments(body: dict[str, Any], *, max_tokens: int = _DEFAULT_SEGMENT_BUDGET) -> list[dict[str, str]]:
@@ -233,7 +233,7 @@ def review_input_segments(
     from aiuditor_service.content_review.match_engine import match_variants, normalize_text
 
     reserve = (
-        min(_TRIGGER_CONTEXT_TOKEN_RESERVE, max(1, max_tokens // 2))
+        min(_TRIGGER_CONTEXT_TOKEN_RESERVE * len(triggered), max(1, max_tokens // 2))
         if triggered
         else 0
     )
@@ -280,4 +280,6 @@ def review_input_segments(
         remaining_tokens = max(0, remaining_tokens - _estimate_tokens(context))
         if span is None or _snippet_includes_surrounding_context(blob, span, context):
             clearable.add(signal.category)
+    # Send the high-priority supplemental passages ahead of general context.
+    segments.sort(key=lambda segment: segment['role'] != 'heuristic')
     return segments, clearable
