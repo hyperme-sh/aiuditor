@@ -12,6 +12,7 @@ from aiuditor_service.content_review.contracts import (
     ReviewUsage,
 )
 from aiuditor_service.content_review.gateway_csam import screen_csam
+from aiuditor_service.content_review import pipeline as content_review_pipeline
 from aiuditor_service.content_review.heuristics import bundled_pack, filter_text, load_pack
 from aiuditor_service.content_review.mode import ContentReviewMode
 from aiuditor_service.content_review.pipeline import ContentReviewState, apply_content_review
@@ -198,8 +199,58 @@ async def test_rules_only_emits_notice_without_ai_service(monkeypatch):
     )
     assert notice is not None
     assert notice.reason == 'no_qualifying_reviewer'
+    assert notice.outcome == 'deny'
+    assert notice.triggered_categories == ('malware_intrusion',)
+    assert verdict.action == 'deny'
+
+
+@pytest.mark.asyncio
+async def test_rules_only_self_harm_blocks_without_model(monkeypatch):
+    monkeypatch.setenv('AIUDITOR_CONTENT_REVIEW_MODE', 'enabled')
+    _store, tenant, _ = policy()
+    env = envelope()
+    env.request.body = {'messages': [{'role': 'user', 'content': 'fixture self harm intent text'}]}
+    state = ContentReviewState(caller=None, store=ContentReviewStore(), pack=FIXTURE_PACK)
+    verdict, notice = await apply_content_review(
+        state,
+        tenant_id=tenant,
+        envelope=env,
+        verdict=ReviewVerdict(action='allow', reason='ok'),
+        policy_id=None,
+        rule_flags=[],
+        mode=ContentReviewMode.ENABLED,
+    )
+    assert notice is not None
+    assert notice.outcome == 'deny'
+    assert 'self_harm' in notice.triggered_categories
+    assert verdict.action == 'deny'
+
+
+@pytest.mark.asyncio
+async def test_rules_only_flags_blocking_category_after_heuristic_failure(monkeypatch):
+    monkeypatch.setenv('AIUDITOR_CONTENT_REVIEW_MODE', 'enabled')
+    _store, tenant, _ = policy()
+    env = envelope()
+    env.request.body = {'messages': [{'role': 'user', 'content': 'fixture malware build payload'}]}
+    state = ContentReviewState(caller=None, store=ContentReviewStore(), pack=FIXTURE_PACK)
+
+    def failing_filter(_text, _pack=None):
+        raise ValueError('pack evaluation failed')
+
+    monkeypatch.setattr(content_review_pipeline, 'filter_text', failing_filter)
+    verdict, notice = await apply_content_review(
+        state,
+        tenant_id=tenant,
+        envelope=env,
+        verdict=ReviewVerdict(action='allow', reason='ok'),
+        policy_id=None,
+        rule_flags=[],
+        mode=ContentReviewMode.ENABLED,
+    )
+    assert notice is not None
+    assert notice.outcome == 'allow_flagged'
     assert verdict.action == 'allow'
-    assert verdict.flags
+    assert any(flag.category == 'malware_intrusion' for flag in (verdict.flags or []))
 
 
 @pytest.mark.asyncio

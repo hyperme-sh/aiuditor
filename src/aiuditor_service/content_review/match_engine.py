@@ -8,7 +8,10 @@ from typing import Any
 
 def normalize_text(text: str) -> str:
     folded = unicodedata.normalize('NFKC', text or '').casefold()
-    collapsed = ''.join(ch for ch in folded if not unicodedata.category(ch).startswith('C'))
+    collapsed = ''.join(
+        ch if ch != '\n' and not unicodedata.category(ch).startswith('C') else ' '
+        for ch in folded
+    )
     return re.sub(r'\s+', ' ', collapsed).strip()
 
 

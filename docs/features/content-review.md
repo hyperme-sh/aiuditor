@@ -24,7 +24,7 @@ Legacy `AIUDITOR_CONTENT_REVIEW=on` maps to `enabled`; `off` maps to `off`.
 2. **Heuristic pack** — `src/aiuditor_service/rules/heuristics.json` drives structured matchers. CSAM uses Gateway-aligned blocking rules (`gateway_csam.py`); other categories use non-graphic patterns in the versioned pack. Sensitivity is pack default `0–2`, overridable via `AIUDITOR_HEURISTIC_SENSITIVITY`. Per-category `match_thresholds` gate escalation.
 3. **Heuristic failure** — if pack evaluation errors, sensitivity is treated as `2` (maximum) for escalation thresholding.
 4. **Model review** — escalated categories call `POST /internal/v1/reviews` on ai-service with `review_input` (`triggered` + trimmed segments, ~2000-token budget). Results cache per body in `aiuditor_content_reviews` for ten minutes with single-flight sharing per cache key.
-5. **Rules-only fallback** — when no ai-service client is configured or ai-service returns `deterministic_only`, heuristics continue without charging review tokens and AIuditor emits `aiuditor.review.rules_only.v1`.
+5. **Rules-only fallback** — when no ai-service client is configured or ai-service returns `deterministic_only`, heuristics continue without charging review tokens and AIuditor emits `aiuditor.review.rules_only.v1`. Default-block categories (`csam`, `malware_intrusion`, `self_harm`) still **deny** when the heuristic pack determined the match without a filter failure. Blocking-category escalations after a heuristic evaluation failure continue with **flags** because they still need model confirmation.
 
 Blocking reviewer categories that cannot complete (unavailable / incomplete) yield retryable `deny` when `enabled`. Prompt bodies are not logged or stored.
 
@@ -49,7 +49,7 @@ Blocking reviewer categories that cannot complete (unavailable / incomplete) yie
 
 ## Events
 
-`aiuditor.review.rules_only.v1` carries `reason`, `review_class`, `request_id`, version fields, and opaque `subject` identifiers—never prompt text.
+`aiuditor.review.rules_only.v1` carries `reason`, `review_class`, `request_id`, version fields, `outcome` (`deny` or `allow_flagged`), category identifiers in `triggered_categories`, and opaque `subject` identifiers—never prompt text.
 
 ## Conductor compatibility
 

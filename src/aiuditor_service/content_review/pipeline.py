@@ -6,7 +6,6 @@ import os
 import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-
 from aiuditor_service.content_review.ai_service import AiServiceReviewClient, ReviewModelCaller
 from aiuditor_service.content_review.contracts import (
     AiServiceReviewResponse,
@@ -14,6 +13,7 @@ from aiuditor_service.content_review.contracts import (
     ReviewClass,
     ReviewFinding,
     ReviewSubject,
+    RulesOnlyOutcome,
     TriggeredSignal,
 )
 from aiuditor_service.content_review.explanations import (
@@ -121,6 +121,86 @@ def _customer_verdict(verdict: ReviewVerdict, *, enabled: bool) -> ReviewVerdict
     return customer
 
 
+def _rules_only_blocking_needs_model_confirmation(
+    heuristic: HeuristicOutcome,
+    triggered_categories: set[str],
+    blocking: frozenset[str],
+) -> bool:
+    """True when a blocking-category match still requires model review, not a rules-only block."""
+
+    blocking_triggered = triggered_categories & blocking
+    if not blocking_triggered:
+        return False
+    if heuristic.filter_failed:
+        return True
+    return False
+
+
+def _rules_only_verdict(
+    *,
+    heuristic: HeuristicOutcome,
+    triggered_categories: set[str],
+    state: ContentReviewState,
+    enabled: bool,
+    customer: ReviewVerdict,
+    assessed: ReviewVerdict,
+    combined_rule_flags: list[ReviewFlag],
+) -> tuple[ReviewVerdict, RulesOnlyOutcome]:
+    if _rules_only_blocking_needs_model_confirmation(heuristic, triggered_categories, state._blocking):
+        if enabled:
+            assessed.flags = merge_flags(assessed.flags, combined_rule_flags) or None
+            return assessed, 'allow_flagged'
+        return customer, 'allow_flagged'
+
+    blocking_triggered = triggered_categories & state._blocking
+    if blocking_triggered:
+        deny_reason = (
+            SELF_HARM_DENY_REASON
+            if 'self_harm' in blocking_triggered
+            else 'Content review blocked this request'
+        )
+        if enabled:
+            return (
+                ReviewVerdict(
+                    action='deny',
+                    reason=deny_reason,
+                    flags=merge_flags(combined_rule_flags) or None,
+                ),
+                'deny',
+            )
+        return customer, 'deny'
+
+    if enabled:
+        assessed.flags = merge_flags(assessed.flags, combined_rule_flags) or None
+        return assessed, 'allow_flagged'
+    return customer, 'allow_flagged'
+
+
+def _rules_only_notice(
+    *,
+    reason: str,
+    review_class: ReviewClass,
+    request_id: uuid.UUID,
+    subject: ReviewSubject,
+    policy_version: str,
+    heuristic_version: str,
+    model_config_version: str,
+    outcome: RulesOnlyOutcome,
+    triggered_categories: set[str],
+) -> RulesOnlyNotice:
+    return RulesOnlyNotice(
+        reason=reason,
+        review_class=review_class,
+        request_id=request_id,
+        subject=subject,
+        policy_version=policy_version,
+        heuristic_version=heuristic_version,
+        model_config_version=model_config_version,
+        outcome=outcome,
+        triggered_categories=tuple(sorted(triggered_categories)),
+    )
+
+
 @dataclass
 class RulesOnlyNotice:
     reason: str
@@ -130,6 +210,8 @@ class RulesOnlyNotice:
     policy_version: str
     heuristic_version: str
     model_config_version: str
+    outcome: RulesOnlyOutcome
+    triggered_categories: tuple[str, ...]
 
 
 @dataclass
@@ -276,7 +358,16 @@ async def apply_content_review(
             )
         if ai_response.status == 'deterministic_only':
             state.store.finish_upstream(tenant_id, body_key)
-            notice = RulesOnlyNotice(
+            rules_verdict, rules_outcome = _rules_only_verdict(
+                heuristic=heuristic,
+                triggered_categories=triggered_categories,
+                state=state,
+                enabled=enabled,
+                customer=customer,
+                assessed=assessed,
+                combined_rule_flags=combined_rule_flags,
+            )
+            notice = _rules_only_notice(
                 reason=ai_response.reason or 'deterministic_only',
                 review_class=review_class,
                 request_id=leader_upstream_id,
@@ -284,11 +375,10 @@ async def apply_content_review(
                 policy_version=policy_version,
                 heuristic_version=heuristic_version,
                 model_config_version=model_version,
+                outcome=rules_outcome,
+                triggered_categories=triggered_categories,
             )
-            if enabled:
-                assessed.flags = merge_flags(assessed.flags, combined_rule_flags) or None
-                return assessed, notice
-            return customer, notice
+            return rules_verdict, notice
         if ai_response.result is not None:
             finding_cats = {finding.category for finding in ai_response.result.findings}
             if not triggered_categories.issubset(finding_cats):
@@ -322,7 +412,17 @@ async def apply_content_review(
         else:
             state.store.finish_upstream(tenant_id, body_key)
     else:
-        notice = RulesOnlyNotice(
+        state.store.finish_upstream(tenant_id, body_key)
+        rules_verdict, rules_outcome = _rules_only_verdict(
+            heuristic=heuristic,
+            triggered_categories=triggered_categories,
+            state=state,
+            enabled=enabled,
+            customer=customer,
+            assessed=assessed,
+            combined_rule_flags=combined_rule_flags,
+        )
+        notice = _rules_only_notice(
             reason='no_qualifying_reviewer',
             review_class=review_class,
             request_id=uuid.uuid4(),
@@ -330,11 +430,10 @@ async def apply_content_review(
             policy_version=policy_version,
             heuristic_version=heuristic_version,
             model_config_version=model_version,
+            outcome=rules_outcome,
+            triggered_categories=triggered_categories,
         )
-        if enabled:
-            assessed.flags = merge_flags(assessed.flags, combined_rule_flags) or None
-            return assessed, notice
-        return customer, notice
+        return rules_verdict, notice
 
     cleared = _categories_from_findings(findings, 'clear')
     combined_rule_flags = [flag for flag in combined_rule_flags if flag.category not in cleared]

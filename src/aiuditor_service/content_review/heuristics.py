@@ -97,7 +97,13 @@ def evaluate_pack(pack: HeuristicPack, text: str, *, filter_failed: bool = False
     blob = normalize_text(text)
     triggered: list[TriggeredSignal] = []
     if not blob and not filter_failed:
-        return HeuristicOutcome(action='none', triggered=[], sensitivity=pack.sensitivity, pack_revision=pack.revision)
+        return HeuristicOutcome(
+            action='none',
+            triggered=[],
+            sensitivity=pack.sensitivity,
+            pack_revision=pack.revision,
+            filter_failed=filter_failed,
+        )
 
     csam_rule = screen_csam(text if '\n' in text else blob)
     if csam_rule is not None:
@@ -106,6 +112,7 @@ def evaluate_pack(pack: HeuristicPack, text: str, *, filter_failed: bool = False
             triggered=[TriggeredSignal(category='csam', rule_id=csam_rule)],
             sensitivity=pack.sensitivity,
             pack_revision=pack.revision,
+            filter_failed=filter_failed,
         )
 
     hits: dict[str, list[str]] = {}
@@ -142,6 +149,7 @@ def evaluate_pack(pack: HeuristicPack, text: str, *, filter_failed: bool = False
         triggered=triggered,
         sensitivity=sensitivity,
         pack_revision=pack.revision,
+        filter_failed=filter_failed,
     )
 
 

@@ -21,11 +21,13 @@ class HeuristicOutcome(BaseModel):
     triggered: list[TriggeredSignal] = Field(default_factory=list)
     sensitivity: int
     pack_revision: int
+    filter_failed: bool = False
 
 
 ReviewClass = Literal['aiuditor.review', 'aiuditor.internal_evaluation']
 ReviewStatus = Literal['decided', 'refused', 'deterministic_only', 'unavailable']
 FindingDecision = Literal['clear', 'flag', 'block']
+RulesOnlyOutcome = Literal['deny', 'allow_flagged']
 
 
 class ReviewSubject(BaseModel):

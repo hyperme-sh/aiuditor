@@ -32,6 +32,15 @@ def policy(rules=None, disposition='allow'):
     return store, tenant, row
 
 
+def test_off_mode_verdict_json_omits_flags(monkeypatch):
+    monkeypatch.delenv('AIUDITOR_CONTENT_REVIEW_MODE', raising=False)
+    monkeypatch.delenv('AIUDITOR_CONTENT_REVIEW', raising=False)
+    store, tenant, _ = policy()
+    verdict = review(store, tenant, envelope())
+    dumped = verdict.model_dump(mode='json', exclude_none=True)
+    assert 'flags' not in dumped
+
+
 def test_conductor_reference_changes_choice_with_provider_constraint(caplog):
     store, tenant, _ = policy({'route':{'deny_models':[{'provider':'vendor'}]}})
     env = envelope()

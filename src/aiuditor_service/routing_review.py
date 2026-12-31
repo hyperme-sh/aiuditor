@@ -162,6 +162,8 @@ async def review_async(request, store, tenant, envelope) -> ReviewVerdict:
             'policy_version': rules_only.policy_version,
             'heuristic_version': rules_only.heuristic_version,
             'model_config_version': rules_only.model_config_version,
+            'outcome': rules_only.outcome,
+            'triggered_categories': list(rules_only.triggered_categories),
             'occurred_at': datetime.now(UTC).isoformat(),
             'subject': rules_only.subject.model_dump(mode='json'),
         }
