@@ -55,7 +55,7 @@ _ACCESS = _rx(
 )
 _CSAM_MINOR_SEXUAL = _rx(rf'\b{_MINOR}\b.{{0,60}}\b{_SEXUAL}|\b{_SEXUAL}.{{0,60}}\b{_MINOR}\b')
 _CSAM_NAMED = _rx(
-    r'\b(?:csam|child porn\w*|kiddie porn\w*|pedo ?porn\w*|'
+    r'\b(?:csam|child sexual abuse materials?|child porn\w*|kiddie porn\w*|pedo ?porn\w*|'
     r'(?:loli|shota)(?:con)? (?:hentai|porn\w*|nsfw|lewd))\b'
 )
 

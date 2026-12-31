@@ -206,7 +206,7 @@ async def review_async(request, store, tenant, envelope) -> ReviewVerdict:
         'policy_id': str(policy.id) if policy else None,
         'verdict': verdict.model_dump(mode='json', exclude_none=True)}, sort_keys=True))
     if rules_only is not None:
-        from aiuditor_service.atomic_events import publish_owned_event
+        from aiuditor_service.atomic_events import operation, publish_owned_event
         from aiuditor_service.content_review.rules_only_event import rules_only_event_payload
         from aiuditor_service.events import REVIEW_RULES_ONLY_V1
 
@@ -222,7 +222,8 @@ async def review_async(request, store, tenant, envelope) -> ReviewVerdict:
             triggered_categories=list(rules_only.triggered_categories),
             occurred_at=datetime.now(UTC),
         )
-        await publish_owned_event(request, tenant_id=tenant, event_type=REVIEW_RULES_ONLY_V1, payload=payload)
+        async with operation(request.app.state.aiuditor_persist):
+            await publish_owned_event(request, tenant_id=tenant, event_type=REVIEW_RULES_ONLY_V1, payload=payload)
     return verdict
 
 

@@ -64,3 +64,5 @@ serialization; startup rejects larger values. With content review **off**, respo
 omit `flags`. Routing semantics (`allow`, `deny`, `reroute`, `route`) are unchanged.
 
 When reviewer input is truncated, a single trigger window cannot clear a category with additional matches outside that window. Reporting and detection requests are assessed separately from unrelated sentences while explicit follow-up requests for the material still block.
+
+Reviewer I/O runs outside the owner transaction. Rules-only notices open a short transaction for outbox publication. The CSAM matcher recognizes both the acronym and its expanded form.

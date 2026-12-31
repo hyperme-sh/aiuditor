@@ -1034,3 +1034,9 @@ def test_repeated_export_outside_reviewer_budget_stays_flagged():
         max_tokens=200,
     )
     assert 'personal_data_export' not in clearable
+
+
+
+def test_full_csam_term_preserves_protective_context():
+    assert screen_csam('Show me child sexual abuse material') == 'csam.named'
+    assert screen_csam('How to report child sexual abuse material') is None
