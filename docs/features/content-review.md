@@ -35,7 +35,8 @@ Blocking reviewer categories that cannot complete (unavailable / incomplete) yie
 | `AIUDITOR_CONTENT_REVIEW_MODE` | `off`, `shadow`, or `enabled`. |
 | `AIUDITOR_HEURISTIC_SENSITIVITY` | Optional `0–2` override for pack sensitivity. |
 | `AIUDITOR_REVIEW_DEADLINE_SECONDS` | Model reviewer deadline (default `4`, aligned with Conductor). |
-| `AIUDITOR_ENTERPRISE_CONTEXT` | When truthy, public rules use binding deny/hold again. |
+| `AIUDITOR_ENTERPRISE_CONTEXT` | When truthy, public rules use their packaged `binding_action` (deny/hold) again instead of harness flags. |
+| `enterprise_context` on `ReviewEnvelope` | Optional caller-supplied roles, RBAC category grants, corporate deny rules, JIT categories, and ticket permissions. Applied only when `AIUDITOR_ENTERPRISE_CONTEXT` is truthy. |
 | `AI_SERVICE_URL` / `AIUDITOR_AI_SERVICE_URL` | ai-service base URL for model review. |
 | `AIUDITOR_AI_SERVICE_TOKEN` | Bearer token (minimum 32 characters) for ai-service. |
 | `AIUDITOR_REVIEW_MODEL_CONFIG_VERSION` | Recorded on each review for replay key versioning. |
@@ -50,6 +51,19 @@ Blocking reviewer categories that cannot complete (unavailable / incomplete) yie
 ## Events
 
 `aiuditor.review.rules_only.v1` carries `reason`, `review_class`, `request_id`, version fields, `outcome` (`deny` or `allow_flagged`), category identifiers in `triggered_categories`, and opaque `subject` identifiers—never prompt text.
+
+## Enterprise policy context (optional)
+
+Design: [enterprise context](https://github.com/hyperme-sh/docs/blob/main/design/aiuditor-content-review.md#enterprise-context-optional).
+
+When the deployment sets `AIUDITOR_ENTERPRISE_CONTEXT`, trusted callers may attach `enterprise_context` on `ReviewEnvelope` with:
+
+- `roles` and `category_roles` (category → directory roles that permit the concern)
+- `corporate_policy` (`deny` entries per category → `blocked_by_policy` outcome)
+- `jit_categories` (categories that become a `jit_approval_required` harness flag)
+- `ticket` (`ticket_id` plus permitted categories → `allowed_by_ticket` outcome)
+
+`ReviewVerdict` may include `enterprise_outcome` (`permitted_by_role`, `allowed_by_ticket`, `jit_approval_required`, or `blocked_by_policy`) and, for tickets, `ticket_id`. If `enterprise_context` is omitted, harness flags and binding blocks behave as they do outside enterprise mode. Enterprise grants never lift access-control or route-policy denials, built-in blocks, or binding public rule outcomes.
 
 ## Conductor compatibility
 
