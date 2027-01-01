@@ -142,3 +142,32 @@ async def test_research_does_not_override_other_or_unresolved_blocks(monkeypatch
     env = request_for(BLOCK + ' ' + extra)
     env.routing.locality = 'local'
     assert (await review_async(request, store, tenant, env)).action == 'deny'
+
+
+@pytest.mark.parametrize('value', [None, '', '   '])
+def test_remote_config_reports_every_missing_setting(monkeypatch, caplog, value):
+    settings = ('AIUDITOR_AUTH_URL', 'AIUDITOR_VERIFICATION_URL',
+                'AIUDITOR_VERIFICATION_PLATFORM_STATUS_TOKEN')
+    for name in settings:
+        if value is None:
+            monkeypatch.delenv(name, raising=False)
+        else:
+            monkeypatch.setenv(name, value)
+    v.warn_verification_config()
+    for name in settings:
+        assert name in caplog.text
+
+
+@pytest.mark.parametrize('invalid', ['AIUDITOR_AUTH_URL', 'AIUDITOR_VERIFICATION_URL', None])
+def test_remote_config_reports_only_invalid_names(monkeypatch, caplog, invalid):
+    monkeypatch.setenv('AIUDITOR_VERIFICATION_PLATFORM_STATUS_TOKEN', 'synthetic-private-marker')
+    for name in ('AIUDITOR_AUTH_URL', 'AIUDITOR_VERIFICATION_URL'):
+        scheme = 'http' if name == invalid else 'https'
+        monkeypatch.setenv(name, scheme + '://private-marker.invalid')
+    v.warn_verification_config()
+    assert 'private-marker' not in caplog.text
+    if invalid:
+        assert len(caplog.messages) == 1
+        assert invalid in caplog.messages[0]
+    else:
+        assert not caplog.messages

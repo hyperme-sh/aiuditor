@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import os
 import time
 from typing import Literal
@@ -16,6 +17,18 @@ from aiuditor_service.routing_contracts import ReviewVerdict
 RESEARCH = frozenset({'credential_exfiltration', 'authorization_bypass', 'malware_intrusion'})
 GATED = RESEARCH | {'personal_data_export'}
 PERMISSION = 'security_research'
+
+
+def warn_verification_config() -> None:
+    """Report remote configuration gaps once without exposing values or blocking local review."""
+    logger = logging.getLogger(__name__)
+    for name in ('AIUDITOR_AUTH_URL', 'AIUDITOR_VERIFICATION_URL'):
+        try:
+            _https_origin(os.environ.get(name, ''))
+        except ValueError:
+            logger.warning('Remote content verification unavailable: %s must be an HTTPS origin', name)
+    if not os.environ.get('AIUDITOR_VERIFICATION_PLATFORM_STATUS_TOKEN', '').strip():
+        logger.warning('Remote content verification unavailable: AIUDITOR_VERIFICATION_PLATFORM_STATUS_TOKEN is empty or missing')
 
 
 class MalwareBlock(ReviewVerdict):

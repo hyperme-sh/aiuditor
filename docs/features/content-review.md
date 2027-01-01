@@ -153,3 +153,8 @@ Only isolated TEST with `AIUDITOR_VERIFICATION_ENVIRONMENT=test` can convert a
 sole malware block to a flag with both permissions. Leave this unset in production
 while identity verification uses the Sumsub sandbox. Incomplete reviewer coverage
 and unrelated denials are never eligible.
+
+When content review is enabled, startup logs name each missing or invalid
+remote HTTPS origin and warn if the platform status token is missing or blank.
+They omit configuration values. These warnings do not stop local review.
+Remote gated requests still require verified status.
