@@ -6,6 +6,7 @@ import logging
 import os
 import time
 from typing import Literal
+from urllib.parse import urlsplit
 from uuid import UUID
 
 import httpx
@@ -19,15 +20,32 @@ GATED = RESEARCH | {'personal_data_export'}
 PERMISSION = 'security_research'
 
 
-def warn_verification_config() -> None:
+def _review_origin(name: str) -> str:
+    """Check raw input before URL parsers can strip whitespace or controls."""
+    value = os.environ.get(name, '')
+    if not value.isprintable() or any(ch.isspace() for ch in value) or any(ch in value for ch in '\\?#'):
+        raise ValueError('Malformed review origin')
+    origin = _https_origin(value)
+    target = urlsplit(value)
+    # Accessing port validates decimal syntax and the upper bound.
+    if target.port == 0 or target.netloc.endswith(':') or target.path not in ('', '/'):
+        raise ValueError('Malformed review origin')
+    # Also validate with the transport parser, including IDNA conversion.
+    if not httpx.URL(origin).host:
+        raise ValueError('Missing review host')
+    return origin
+
+
+def warn_verification_config(*, shadow: bool = False) -> None:
     """Report remote configuration gaps once without exposing values or blocking local review."""
     logger = logging.getLogger(__name__)
-    for name in ('AIUDITOR_AUTH_URL', 'AIUDITOR_VERIFICATION_URL'):
+    names = ('AIUDITOR_AUTH_URL',) if shadow else ('AIUDITOR_AUTH_URL', 'AIUDITOR_VERIFICATION_URL')
+    for name in names:
         try:
-            _https_origin(os.environ.get(name, ''))
-        except ValueError:
+            _review_origin(name)
+        except (ValueError, httpx.InvalidURL, OverflowError):
             logger.warning('Remote content verification unavailable: %s must be an HTTPS origin', name)
-    if not os.environ.get('AIUDITOR_VERIFICATION_PLATFORM_STATUS_TOKEN', '').strip():
+    if not shadow and not os.environ.get('AIUDITOR_VERIFICATION_PLATFORM_STATUS_TOKEN', '').strip():
         logger.warning('Remote content verification unavailable: AIUDITOR_VERIFICATION_PLATFORM_STATUS_TOKEN is empty or missing')
 
 
@@ -73,7 +91,7 @@ async def authenticated_principal(request, tenant: UUID, local: bool) -> Princip
         if not bearer or not session:
             return None
         try:
-            origin = _https_origin(os.environ.get('AIUDITOR_AUTH_URL', ''))
+            origin = _review_origin('AIUDITOR_AUTH_URL')
             async with asyncio.timeout(0.5), httpx.AsyncClient(trust_env=False) as client:
                 response = await client.get(
                     origin + '/auth/verification-context',
@@ -82,7 +100,7 @@ async def authenticated_principal(request, tenant: UUID, local: bool) -> Princip
                 )
                 response.raise_for_status()
                 principal = Principal.model_validate_json(response.content)
-        except (ValueError, httpx.HTTPError, TimeoutError):
+        except (ValueError, httpx.InvalidURL, OverflowError, httpx.HTTPError, TimeoutError):
             return None
     return principal if principal.tenant_id == tenant and principal.subject.strip() else None
 
@@ -98,7 +116,7 @@ async def read_status(request, principal: Principal, local: bool) -> Status | No
     if not token:
         return None
     try:
-        origin = _https_origin(os.environ.get('AIUDITOR_VERIFICATION_URL', ''))
+        origin = _review_origin('AIUDITOR_VERIFICATION_URL')
         async with asyncio.timeout(0.5), httpx.AsyncClient(trust_env=False) as client:
             response = await client.post(
                 origin + '/internal/verification/platform-status',
@@ -107,7 +125,7 @@ async def read_status(request, principal: Principal, local: bool) -> Status | No
             )
             response.raise_for_status()
             return Status.model_validate_json(response.content)
-    except (ValueError, httpx.HTTPError, TimeoutError):
+    except (ValueError, httpx.InvalidURL, OverflowError, httpx.HTTPError, TimeoutError):
         return None
 
 

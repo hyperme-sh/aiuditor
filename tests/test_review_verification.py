@@ -171,3 +171,49 @@ def test_remote_config_reports_only_invalid_names(monkeypatch, caplog, invalid):
         assert invalid in caplog.messages[0]
     else:
         assert not caplog.messages
+
+
+@pytest.mark.parametrize('bad', [
+    'https://private-marker.invalid:bad', 'https://private-marker.invalid:65536',
+    'https://private-marker.invalid:', 'https://private-marker.invalid:0',
+    ' https://private-marker.invalid', 'https://private-marker.invalid\n',
+    'https://private-marker.invalid\t', 'https://private-marker.invalid\x00',
+    'https://private-marker.invalid\x7f', 'https://private-marker.invalid/path',
+])
+async def test_bad_origins_warn_and_return_unverified(monkeypatch, caplog, bad):
+    person = actor(uuid4())
+    request = SimpleNamespace(headers={'Authorization': 'Bearer synthetic', 'X-Auth-Session-Token': 'session'})
+    monkeypatch.setenv('AIUDITOR_AUTH_URL', bad)
+    monkeypatch.setenv('AIUDITOR_VERIFICATION_URL', bad)
+    monkeypatch.setenv('AIUDITOR_VERIFICATION_PLATFORM_STATUS_TOKEN', 'synthetic')
+    monkeypatch.setattr(httpx, 'AsyncClient', lambda **kw: pytest.fail('unexpected network client'))
+    v.warn_verification_config()
+    assert 'AIUDITOR_AUTH_URL' in caplog.text
+    assert 'AIUDITOR_VERIFICATION_URL' in caplog.text
+    assert 'private-marker' not in caplog.text
+    assert await v.authenticated_principal(request, person.tenant_id, False) is None
+    assert await v.read_status(request, person, False) is None
+    caplog.clear()
+    v.warn_verification_config(shadow=True)
+    assert 'AIUDITOR_AUTH_URL' in caplog.text
+    assert 'AIUDITOR_VERIFICATION_URL' not in caplog.text
+
+
+@pytest.mark.parametrize('error', [httpx.InvalidURL, OverflowError])
+async def test_transport_url_errors_are_unverified(monkeypatch, error):
+    person = actor(uuid4())
+    request = SimpleNamespace(headers={'Authorization': 'Bearer synthetic', 'X-Auth-Session-Token': 'session'})
+    monkeypatch.setenv('AIUDITOR_AUTH_URL', 'https://auth.invalid:8443/')
+    monkeypatch.setenv('AIUDITOR_VERIFICATION_URL', 'https://verification.invalid:65535')
+    monkeypatch.setenv('AIUDITOR_VERIFICATION_PLATFORM_STATUS_TOKEN', 'synthetic')
+    calls = []
+
+    def fail(req):
+        calls.append(req.method)
+        raise error('invalid URL')
+
+    client = httpx.AsyncClient
+    monkeypatch.setattr(httpx, 'AsyncClient', lambda **kw: client(transport=httpx.MockTransport(fail), **kw))
+    assert await v.authenticated_principal(request, person.tenant_id, False) is None
+    assert await v.read_status(request, person, False) is None
+    assert calls == ['GET', 'POST']

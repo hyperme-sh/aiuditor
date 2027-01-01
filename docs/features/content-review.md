@@ -158,3 +158,7 @@ When content review is enabled, startup logs name each missing or invalid
 remote HTTPS origin and warn if the platform status token is missing or blank.
 They omit configuration values. These warnings do not stop local review.
 Remote gated requests still require verified status.
+
+Use bare HTTPS origins with no whitespace or control characters. An explicit
+port must be between 1 and 65535. Shadow mode checks only the Auth origin.
+Invalid origins leave the user unverified without interrupting unrelated reviews.
