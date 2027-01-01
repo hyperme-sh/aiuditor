@@ -129,3 +129,16 @@ async def test_no_harness_authority_and_enterprise_first(monkeypatch):
         corporate_policy=[CorporatePolicyRule(category='personal_data_export')])
     verdict = await review_async(request, store, tenant, env)
     assert verdict.action == 'deny' and verdict.enterprise_outcome == 'blocked_by_policy'
+
+
+@pytest.mark.parametrize('extra', ['fixture self harm intent text', ''])
+async def test_research_does_not_override_other_or_unresolved_blocks(monkeypatch, extra):
+    response = {'status': 'deterministic_only'} if extra else {'status': 'unavailable'}
+    request, store, tenant, _ = setup_review(monkeypatch, response)
+    monkeypatch.setenv('AIUDITOR_VERIFICATION_ENVIRONMENT', 'test')
+    person = actor(tenant)
+    request.state.local_assessment = v.LocalAssessment(
+        principal=person, status=verified(person), expires_at=int(time.time()) + 60)
+    env = request_for(BLOCK + ' ' + extra)
+    env.routing.locality = 'local'
+    assert (await review_async(request, store, tenant, env)).action == 'deny'
