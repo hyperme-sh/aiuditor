@@ -1,7 +1,7 @@
 """Parent AIuditor hop. Witness pulls; it does not fulfill.
 
 GET /hydrate on the parent is the snapshot. POST /hydrate/pull on the
-witness writes it locally. Prompt bodies and HMAC tickets stay off the
+witness writes it locally. Prompt bodies and signed tickets stay off the
 wire. Handoff (spine D) is not this path.
 """
 

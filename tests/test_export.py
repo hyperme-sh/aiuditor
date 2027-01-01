@@ -103,11 +103,21 @@ def test_grant_export_is_lock_fields_only():
     assert "ticket" not in keys
 
 
-def test_reject_bodies_fail_closes():
+def test_ticket_descriptions_in_openapi(app):
+    schemas = app.openapi()["components"]["schemas"]
+    for model in ("AuditorGrant", "ServiceAllocate"):
+        description = schemas[model]["description"]
+        assert "Ed25519" in description
+        assert "Hypermesh" in description
+        assert "hmac" not in description.lower()
+
+
+@pytest.mark.parametrize("field", ["prompt", "ticket", "hmac"])
+def test_reject_bodies_fail_closes(field):
     from fastapi import HTTPException
 
     with pytest.raises(HTTPException) as exc:
-        _reject_bodies({"contracts": [{"prompt": "secret"}]})
+        _reject_bodies({"contracts": [{field: "secret"}]})
     assert exc.value.detail == EXPORT_BODIES_REFUSED
 
 

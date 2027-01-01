@@ -218,8 +218,8 @@ def _fulfill_checkout_contract(
 ) -> Contract:
     """Mint or bind a signed Contract for lease checkout / first motion.
 
-    Internal only. A named human still uses draft + sign. This path is
-    the auto-sign the HMAC ticket waits on.
+    This internal path signs the contract before Hypermesh issues the
+    Ed25519-signed ticket. Named users still draft and sign separately.
     """
 
     clock = _now(now)

@@ -144,7 +144,7 @@ class ConnectionClassify(BaseModel):
 
 
 class AuditorGrant(BaseModel):
-    """Door pull key. The HMAC ticket blob stays on Hypermesh / hm_gw_."""
+    """Grant metadata for pulling receipts. Hypermesh retains the Ed25519-signed ticket."""
 
     connection_id: uuid.UUID
     lease_id: uuid.UUID
@@ -940,7 +940,7 @@ class CatalogService(BaseModel):
 
 
 class ServiceAllocate(BaseModel):
-    """Pick a live connection and mint a Contract. HMAC stays on Hypermesh."""
+    """Allocate a service on a live connection. Hypermesh retains any Ed25519-signed host ticket."""
 
     renter: str = Field(..., min_length=1, max_length=256)
     reserved_hours: int = Field(default=1, ge=1, le=24 * 30)
