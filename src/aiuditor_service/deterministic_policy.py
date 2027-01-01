@@ -23,6 +23,8 @@ from aiuditor_service.routing_review import matches
 
 logger = logging.getLogger(__name__)
 
+READER_TOKEN_SETTING = 'AIUDITOR_AI_SERVICE_READER_TOKEN'
+
 DeterministicAction = Literal['allow', 'deny', 'hold', 'reroute']
 
 
@@ -170,16 +172,28 @@ def evaluate_deterministic_policy(store, tenant: uuid.UUID, body: DeterministicP
         )
     else:
         if not body.candidates:
-            verdict = DeterministicPolicyVerdict(
-                action='allow',
-                reason='Tenant routing policy permits these models',
-                route=rules.route,
-                permitted_models=[],
-                allow_external_reroute=rules.allow_external_reroute,
-                avoid_providers=list(rules.avoid_providers),
-                locality=LocalityConstraint(require_local=require_local),
-                policy_id=policy_id,
-            )
+            if body.event == 'upstream_refusal':
+                verdict = DeterministicPolicyVerdict(
+                    action='reroute',
+                    reason='No reroute candidates remain after upstream refusal',
+                    route=RouteConstraint(allow_models=[]),
+                    permitted_models=[],
+                    allow_external_reroute=rules.allow_external_reroute,
+                    avoid_providers=list(rules.avoid_providers),
+                    locality=LocalityConstraint(require_local=require_local),
+                    policy_id=policy_id,
+                )
+            else:
+                verdict = DeterministicPolicyVerdict(
+                    action='allow',
+                    reason='Tenant routing policy permits these models',
+                    route=rules.route,
+                    permitted_models=[],
+                    allow_external_reroute=rules.allow_external_reroute,
+                    avoid_providers=list(rules.avoid_providers),
+                    locality=LocalityConstraint(require_local=require_local),
+                    policy_id=policy_id,
+                )
         else:
             filtered = _filter_candidates(
                 body.candidates,
@@ -232,7 +246,7 @@ def evaluate_deterministic_policy(store, tenant: uuid.UUID, body: DeterministicP
 
 
 def require_ai_service_policy_reader(request: Request) -> uuid.UUID:
-    reader = (os.environ.get('AIUDITOR_AI_SERVICE_READER_TOKEN') or '').strip()
+    reader = (os.environ.get(READER_TOKEN_SETTING) or '').strip()
     for env_name in (
         'AIUDITOR_AI_SERVICE_TOKEN',
         'AIUDITOR_CONDUCTOR_TOKEN',
@@ -242,15 +256,14 @@ def require_ai_service_policy_reader(request: Request) -> uuid.UUID:
         other = (os.environ.get(env_name) or '').strip()
         if len(other) >= 32 and request_has_internal_token(request, other):
             raise HTTPException(403, 'Credential is not authorized for deterministic policy reads')
-    if len(reader) < 32 or not request_has_internal_token(request, reader):
+    if len(reader) < 32:
+        logger.warning('%s is missing or too short', READER_TOKEN_SETTING)
+        raise HTTPException(
+            503,
+            f'{READER_TOKEN_SETTING} is required (minimum 32 ASCII characters)',
+        )
+    if not request_has_internal_token(request, reader):
         raise HTTPException(401, 'ai-service policy credential required')
-    try:
-        caller_tenant = uuid.UUID(os.environ.get('AIUDITOR_AI_SERVICE_READER_TENANT_ID', ''))
-    except ValueError:
-        raise HTTPException(503, 'ai-service reader tenant is unconfigured') from None
-    caller_header = request.headers.get('X-Caller-Tenant-ID', '').strip()
-    if caller_header != str(caller_tenant):
-        raise HTTPException(403, 'ai-service caller tenant mismatch')
     header = request.headers.get('X-Tenant-ID', '').strip()
     try:
         subject_tenant = uuid.UUID(header)
