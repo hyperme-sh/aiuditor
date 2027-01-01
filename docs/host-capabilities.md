@@ -22,7 +22,10 @@ lock. No cross-service database ownership or migration is introduced.
 `hypermesh-capability-review-v1` followed by one newline and the entire body
 excluding `signature`, encoded as sorted-key compact ASCII JSON (no trailing
 newline). The fixed schema contains no floats or arbitrary JSON. UUIDs use
-lowercase canonical form. Sign with the enrolled Ed25519 private key and encode
+lowercase canonical form. Sign with the enrolled machine key. For Ed25519, omit
+`algorithm` from the signed JSON even if explicitly supplied. For ML-DSA-65,
+include `"algorithm":"ML-DSA-65"` in the sorted JSON and sign with empty
+context. The separate WireGuard key is unchanged. Encode
 the signature in canonical padded base64. The signature binds the tenant,
 authority, plane, device, registration, WireGuard key, full capability binding,
 argument digest, call UUID, nonce, timestamps and public signing key. This is a

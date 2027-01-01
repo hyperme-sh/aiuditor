@@ -223,7 +223,7 @@ requires-dist = [
     { name = "controlplane-identity", git = "https://github.com/hyperme-sh/controlplane-identity.git?rev=v0.15.0" },
     { name = "controlplane-legacy-auth-bridge", git = "https://github.com/hyperme-sh/controlplane-identity.git?subdirectory=compatibility&rev=v0.15.0" },
     { name = "controlplane-tenancy", git = "https://github.com/hyperme-sh/controlplane-tenancy.git?rev=v0.14.0" },
-    { name = "cryptography", specifier = ">=46.0.0" },
+    { name = "cryptography", specifier = ">=47.0.0" },
     { name = "httpx", specifier = ">=0.28.0" },
 ]
 

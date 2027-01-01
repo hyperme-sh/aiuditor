@@ -4,10 +4,11 @@ import base64
 import hashlib
 import secrets
 import uuid
-from types import SimpleNamespace
+from pydantic import ValidationError
 import pytest
 from fastapi import HTTPException
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from cryptography.hazmat.primitives.asymmetric.mldsa import MLDSA65PrivateKey
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 from aiuditor_service import machine_proof as mi
 
@@ -21,7 +22,13 @@ def pub(key):
 
 
 def proof(key, tid, *, now=NOW, next_key=None, device=None, request=None):
+    options = {}
+    if isinstance(key, MLDSA65PrivateKey):
+        options["algorithm"] = "ML-DSA-65"
+    if next_key and isinstance(next_key, MLDSA65PrivateKey) and not options:
+        options["next_algorithm"] = "ML-DSA-65"
     body = mi.Proof(
+        **options,
         authority_id="local",
         control_plane_id="local",
         protocol_version=1,
@@ -30,15 +37,23 @@ def proof(key, tid, *, now=NOW, next_key=None, device=None, request=None):
         nonce=secrets.token_hex(32),
         public_key=pub(key),
         issued_at=now,
-        signature="A" * 88,
+        signature="A" * (4412 if "algorithm" in options else 88),
         next_public_key=pub(next_key) if next_key else "",
     )
     body.signature = base64.b64encode(key.sign(mi.message(tid, body))).decode()
     return body
 
 
-def test_bind_refresh_rotation_and_lost_response_recovery():
-    key, replacement = Ed25519PrivateKey.generate(), Ed25519PrivateKey.generate()
+@pytest.mark.parametrize(
+    "initial,target",
+    [
+        (Ed25519PrivateKey, Ed25519PrivateKey),
+        (Ed25519PrivateKey, MLDSA65PrivateKey),
+        (MLDSA65PrivateKey, MLDSA65PrivateKey),
+    ],
+)
+def test_bind_refresh_rotation_and_lost_response_recovery(initial, target):
+    key, replacement = initial.generate(), target.generate()
     tid = uuid.uuid4()
     body = proof(key, tid)
     state, first = mi.issue(None, tid, body, bind=True, now=NOW)
@@ -162,3 +177,51 @@ def test_client_policy_cannot_be_changed_by_rebind_rotation_or_host_renewal():
     assert not mi.access_allowed(host_state, mi.token_digest(host_token["access_token"])[4:], NOW, client=True)
     with pytest.raises(HTTPException, match="policy"):
         mi.issue(host_state, tid, proof(key, tid), bind=True, client=True, now=NOW)
+
+
+def test_legacy_transcript_and_explicit_ed25519_match():
+    tid = uuid.uuid4()
+    body = proof(Ed25519PrivateKey.generate(), tid)
+    legacy = (
+        f"hypermesh-machine-identity-v1\n{tid}\n{body.device_id}\n{body.request_id}\n"
+        f"local\nlocal\n{body.public_key}\n{NOW}\n{body.nonce}\n"
+    ).encode()
+    assert body.algorithm == "Ed25519"
+    assert mi.message(tid, body) == legacy
+    mi.verified_proof(tid, mi.Proof.model_validate(body.model_dump()), NOW)
+
+
+def test_ml_dsa_signature_and_rotation_metadata_are_verified():
+    tid = uuid.uuid4()
+    key = MLDSA65PrivateKey.generate()
+    body = proof(key, tid, next_key=MLDSA65PrivateKey.generate())
+    assert mi.message(tid, body).endswith(b"\nalgorithm=ML-DSA-65")
+    mi.verified_proof(tid, body, NOW)
+    body.next_algorithm = "ML-DSA-65"
+    with pytest.raises(HTTPException) as denied:
+        mi.verified_proof(tid, body, NOW)
+    assert denied.value.status_code == 401
+    body.next_algorithm = None
+    body.signature = base64.b64encode(bytes(3309)).decode()
+    with pytest.raises(HTTPException) as denied:
+        mi.verified_proof(tid, body, NOW)
+    assert denied.value.status_code == 401
+
+
+def test_algorithm_and_encoding_must_match():
+    tid = uuid.uuid4()
+    body = proof(MLDSA65PrivateKey.generate(), tid)
+    for update in (
+        {"algorithm": "unknown"},
+        {"algorithm": "Ed25519"},
+        {"signature": "A" * 88},
+        {"public_key": "A" * 44},
+        {"next_algorithm": "Ed25519"},
+        {"next_public_key": "A" * 44},
+    ):
+        with pytest.raises(ValidationError):
+            mi.Proof.model_validate(body.model_dump() | update)
+    body.public_key = base64.b64encode(bytes(1953)).decode()
+    with pytest.raises(HTTPException) as denied:
+        mi.verified_proof(tid, body, NOW)
+    assert denied.value.status_code == 400
