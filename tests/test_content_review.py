@@ -1227,3 +1227,45 @@ async def test_peer_cancellation_and_timeout_leave_other_waiters_intact(monkeypa
     store.finish_upstream(tenant, 'shared', leader)
     assert await waiting
     assert (await store.begin_upstream(tenant, 'shared'))[1] is not None
+
+
+async def test_positive_peer_timeout_preserves_leader_and_other_follower(monkeypatch):
+    store = ContentReviewStore()
+    tenant = uuid.uuid4()
+    _, leader, _ = await store.begin_upstream(tenant, 'shared')
+    _, _, event = await store.begin_upstream(tenant, 'shared')
+    assert leader is not None and event is not None
+
+    def reject_executor(*args, **kwargs):
+        pytest.fail('Peer waits must not allocate executor workers')
+
+    # Observe entry into the real wait so an immediate False cannot pass.
+    entered = asyncio.Event()
+    original_wait = event.wait
+
+    async def observed_wait():
+        entered.set()
+        return await original_wait()
+
+    monkeypatch.setattr(event, 'wait', observed_wait)
+    monkeypatch.setattr(asyncio.get_running_loop(), 'run_in_executor', reject_executor)
+    async with asyncio.timeout(5), asyncio.TaskGroup() as tasks:
+        remaining = tasks.create_task(store.wait_for_peer(event, timeout=30))
+        await entered.wait()
+        entered.clear()
+
+        _, owner, peer = await store.begin_upstream(tenant, 'shared')
+        assert owner is None and peer is event
+        expired = await store.wait_for_peer(peer, timeout=0.05)
+        assert entered.is_set()
+        assert expired is False
+        assert not event.is_set()
+        assert not remaining.done()
+        assert await store.begin_upstream(tenant, 'shared') == (None, None, event)
+
+        store.finish_upstream(tenant, 'shared', leader)
+        assert await remaining is True
+
+    _, replacement, _ = await store.begin_upstream(tenant, 'shared')
+    assert replacement is not None and replacement != leader
+    store.finish_upstream(tenant, 'shared', replacement)
