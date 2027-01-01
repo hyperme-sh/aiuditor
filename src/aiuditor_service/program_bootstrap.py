@@ -53,12 +53,12 @@ async def run_program_bootstrap(app, *, stop: asyncio.Event, retry_s: float = 5)
                 MARKETPLACE_TENANT_ID, *args,
             )
             logger.info("core suite initialized tenant=%s created=%s",
-                        MARKETPLACE_TENANT_ID, *args, count)
+                        MARKETPLACE_TENANT_ID, count)
             return
         except Exception as exc:
             # DB errors can include connection details; report only the type.
             logger.warning("core suite initialization pending tenant=%s error=%s",
-                           MARKETPLACE_TENANT_ID, *args, type(exc).__name__)
+                           MARKETPLACE_TENANT_ID, type(exc).__name__)
         try:
             await asyncio.wait_for(stop.wait(), timeout=retry_s)
         except TimeoutError:
