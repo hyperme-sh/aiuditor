@@ -9,13 +9,23 @@ import time
 import uuid
 from typing import Literal
 from fastapi import HTTPException
-from pydantic import BaseModel, ConfigDict, Field
-from cryptography.exceptions import InvalidSignature
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+from cryptography.exceptions import InvalidSignature, UnsupportedAlgorithm
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+from cryptography.hazmat.primitives.asymmetric.mldsa import MLDSA65PublicKey
+
+Algorithm = Literal["Ed25519", "ML-DSA-65"]
+KEY_TYPES = {"Ed25519": Ed25519PublicKey, "ML-DSA-65": MLDSA65PublicKey}
+KEY_BYTES = {"Ed25519": 32, "ML-DSA-65": 1952}
+SIGNATURE_BYTES = {"Ed25519": 64, "ML-DSA-65": 3309}
 
 TOKEN_TTL = 600
 KEY_OVERLAP = 86400
 PREFIX = "hm_msi_"
+
+
+def encoded_length(size):
+    return 4 * ((size + 2) // 3)
 
 
 class Proof(BaseModel):
@@ -30,13 +40,37 @@ class Proof(BaseModel):
     device_id: uuid.UUID
     request_id: uuid.UUID
     nonce: str = Field(pattern=r"^[a-f0-9]{64}$")
-    public_key: str = Field(min_length=44, max_length=44)
+    algorithm: Algorithm = "Ed25519"
+    public_key: str = Field(max_length=encoded_length(max(KEY_BYTES.values())))
     issued_at: int = Field(strict=True)
-    signature: str = Field(min_length=88, max_length=88, repr=False)
-    next_public_key: str = Field(default="", max_length=44)
+    signature: str = Field(
+        max_length=encoded_length(max(SIGNATURE_BYTES.values())), repr=False
+    )
+    next_public_key: str = Field(
+        default="", max_length=encoded_length(max(KEY_BYTES.values()))
+    )
+    next_algorithm: Algorithm | None = None
+
+    @model_validator(mode="after")
+    def validate_lengths(self):
+        if len(self.public_key) != encoded_length(KEY_BYTES[self.algorithm]):
+            raise ValueError("Invalid machine key length")
+        if len(self.signature) != encoded_length(SIGNATURE_BYTES[self.algorithm]):
+            raise ValueError("Invalid machine signature length")
+        if self.next_public_key or self.next_algorithm:
+            size = KEY_BYTES[self.next_algorithm or self.algorithm]
+            if len(self.next_public_key) != encoded_length(size):
+                raise ValueError("Invalid rotation key length")
+        return self
 
 
 def message(tid, p):
+    # Preserve the Ed25519 v1 transcript, including its trailing empty field.
+    extensions = []
+    if p.algorithm != "Ed25519":
+        extensions.append(f"algorithm={p.algorithm}")
+    if p.next_algorithm:
+        extensions.append(f"next_algorithm={p.next_algorithm}")
     return "\n".join(
         (
             "hypermesh-machine-identity-v1",
@@ -50,16 +84,24 @@ def message(tid, p):
             p.nonce,
             p.next_public_key,
             *([str(p.contract_id)] if hasattr(p, "contract_id") else []),
+            *extensions,
         )
     ).encode()
 
 
-def public_key(value):
+def decode_exact(value, size):
+    raw = base64.b64decode(value, validate=True)
+    if len(raw) != size or base64.b64encode(raw).decode() != value:
+        raise ValueError("Invalid machine proof encoding")
+    return raw
+
+
+def public_key(value, algorithm: Algorithm = "Ed25519"):
     try:
-        raw = base64.b64decode(value, validate=True)
-        if len(raw) != 32 or base64.b64encode(raw).decode() != value:
-            raise ValueError()
-        return Ed25519PublicKey.from_public_bytes(raw)
+        raw = decode_exact(value, KEY_BYTES[algorithm])
+        return KEY_TYPES[algorithm].from_public_bytes(raw)
+    except UnsupportedAlgorithm:
+        raise HTTPException(503, "Machine proof algorithm unavailable") from None
     except ValueError:
         raise HTTPException(400, "Invalid machine public key") from None
 
@@ -68,13 +110,13 @@ def verified_proof(tid, p, now):
     if abs(now - p.issued_at) > 60:
         raise HTTPException(401, "Machine proof expired; synchronize the host clock")
     try:
-        public_key(p.public_key).verify(
-            base64.b64decode(p.signature, validate=True), message(tid, p)
+        public_key(p.public_key, p.algorithm).verify(
+            decode_exact(p.signature, SIGNATURE_BYTES[p.algorithm]), message(tid, p)
         )
     except (InvalidSignature, ValueError):
         raise HTTPException(401, "Invalid machine proof") from None
     if p.next_public_key:
-        public_key(p.next_public_key)
+        public_key(p.next_public_key, p.next_algorithm or p.algorithm)
 
 
 def issue(state, tid, p, *, bind=False, now=None, client=False):
