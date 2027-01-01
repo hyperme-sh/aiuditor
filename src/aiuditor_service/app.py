@@ -97,11 +97,15 @@ def create_app(
         app.state.suite_store = stores.suite_store
         app.state.admission_store = stores.admission_store
         app.state.candidate_store = stores.candidate_store
-        from aiuditor_service.content_review.mode import validate_review_deadline_config
+        from aiuditor_service.content_review.mode import ContentReviewMode, content_review_mode, validate_review_deadline_config
+        from aiuditor_service.content_review.verification import warn_verification_config
         from aiuditor_service.content_review.pipeline import build_content_review_state
         from aiuditor_service.content_review.store import ContentReviewStore
 
         validate_review_deadline_config()
+        mode = content_review_mode()
+        if mode != ContentReviewMode.OFF:
+            warn_verification_config(shadow=mode == ContentReviewMode.SHADOW)
         app.state.content_review = build_content_review_state(
             store=ContentReviewStore(persist=persist),
             persist=persist,

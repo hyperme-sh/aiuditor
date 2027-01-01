@@ -222,7 +222,7 @@ def test_learning_refuses_contamination_and_weak_validation(tmp_path,bad):
 def test_runtime_pack_constraints_intersect_tenant_policy(tmp_path, monkeypatch):
     monkeypatch.setenv('AIUDITOR_CONTENT_REVIEW_MODE', 'enabled')
     from test_routing_review import policy, envelope
-    from aiuditor_service.routing_review import review
+    from aiuditor_service.routing_review import review, review_routing
     store,tenant,_=policy({'allow_external_reroute':True})
     pack=RulePack(audience='private',tenant_id=tenant,revision=1,rules=[
         dict(id='private-local',prompt_class='parse',action='hold')])
@@ -237,9 +237,12 @@ def test_runtime_pack_constraints_intersect_tenant_policy(tmp_path, monkeypatch)
     put_policy(store, tenant, ApprovalPolicyCreate(purpose='renter', prompt_class='authorization_bypass', disposition='allow'))
     env=envelope()
     env.routing.job_class='authorization_bypass'
-    verdict=review(store,tenant,env)
-    assert verdict.action=='allow'
-    assert any(flag.category == 'authorization_bypass' for flag in verdict.flags)
+    routed, _, flags = review_routing(store, tenant, env)
+    assert routed.action == 'allow'
+    assert any(flag.category == 'authorization_bypass' for flag in flags)
+    verdict = review(store, tenant, env)
+    assert verdict.action == 'deny'
+    assert 'Identity verification' in verdict.reason
 
 
 def test_low_effective_sample_size_cannot_validate(tmp_path):

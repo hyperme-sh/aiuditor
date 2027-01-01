@@ -9,6 +9,7 @@ from datetime import UTC, datetime
 from fastapi import HTTPException
 from controlplane_identity.internal_token import request_has_internal_token
 
+from aiuditor_service.content_review import verification
 from aiuditor_service.domain.models import PolicyDisposition
 from aiuditor_service.policies import select_policy
 from aiuditor_service.routing_contracts import ModelSelector, ReviewFlag, RouteConstraint, ReviewVerdict, RoutingPolicy
@@ -159,6 +160,8 @@ def review(store, tenant, envelope):
             ) or None
     elif not exposes_flags():
         verdict.flags = None
+    if exposes_flags():
+        verdict = verification.enforce(verdict, None, None)
     logger.info('conductor_review %s', json.dumps({
         'tenant_id': str(tenant), 'request_id': envelope.request_id, 'event': envelope.event,
         'request_sha256': hashlib.sha256(json.dumps(envelope.request.body, sort_keys=True, separators=(',', ':')).encode()).hexdigest(),
@@ -168,18 +171,17 @@ def review(store, tenant, envelope):
 
 
 async def review_async(request, store, tenant, envelope) -> ReviewVerdict:
-    user_id = None
-    header = request.headers.get('X-User-ID')
-    if header:
-        try:
-            user_id = uuid.UUID(header)
-        except ValueError:
-            user_id = None
-    verdict, policy_id, rule_flags = review_routing(store, tenant, envelope, user_id=user_id)
     from aiuditor_service.content_review.mode import ContentReviewMode, content_review_mode, runs_content_pipeline
 
     rules_only = None
     mode = content_review_mode()
+    local = envelope.routing.locality == 'local'
+    principal = None
+    if runs_content_pipeline(mode):
+        principal = await verification.authenticated_principal(request, tenant, local)
+    user_id = principal.member_id if principal else None
+    verdict, policy_id, rule_flags = review_routing(store, tenant, envelope, user_id=user_id)
+    routing_verdict = verdict
     if runs_content_pipeline() and verdict.action != 'deny':
         from aiuditor_service.content_review.pipeline import apply_content_review, build_content_review_state
 
@@ -201,11 +203,22 @@ async def review_async(request, store, tenant, envelope) -> ReviewVerdict:
     from aiuditor_service.enterprise_context import apply_enterprise_context
     from aiuditor_service.rules import enterprise_context_enabled
 
+    malware_block = isinstance(verdict, verification.MalwareBlock)
+    if malware_block and os.environ.get('AIUDITOR_VERIFICATION_ENVIRONMENT') == 'test':
+        # Preserve routing constraints and never convert an unrelated denial.
+        verdict = routing_verdict.model_copy(update={'flags': verdict.flags})
     verdict = apply_enterprise_context(
         verdict,
         envelope.enterprise_context,
         enterprise_deployment=enterprise_context_enabled(),
     )
+    if mode == ContentReviewMode.ENABLED:
+        gated = any(flag.category in verification.GATED for flag in verdict.flags or [])
+        if verdict.action != 'deny' and (malware_block or gated):
+            status = await verification.read_status(request, principal, local) if principal else None
+            verdict = verification.enforce(verdict, principal, status, malware_block=malware_block)
+        if rules_only is not None:
+            rules_only.outcome = 'deny' if verdict.action == 'deny' else 'allow_flagged'
     policy = select_policy(store, tenant, purpose=envelope.purpose,
         prompt_class=envelope.routing.job_class, connection_id=envelope.connection_id)
     logger.info('conductor_review %s', json.dumps({
