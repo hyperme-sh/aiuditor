@@ -37,7 +37,7 @@ if (( ${#fixture_wheels[@]} )); then
   uv pip install --no-config --python .venv/bin/python --no-deps --reinstall "${fixture_wheels[@]}"
 fi
 .venv/bin/python scripts/verify_preparation_environment.py "$PWD"
-uv run --frozen "${run_options[@]}" pytest
+uv run --frozen "${run_options[@]}" pytest -v
 uv run --frozen "${run_options[@]}" pytest -q tests_tools
 scratch=$(mktemp -d)
 trap 'rm -rf "$scratch"' EXIT
