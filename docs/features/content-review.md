@@ -124,3 +124,32 @@ sum by (review_class, sensitivity, pack_revision) (rate(aiuditor_review_filter_t
 ```
 
 Concurrent waiters share a deterministic-only reason only during the active call. Each fallback produces its own notice, and a later request can seek a funded reviewer again. For long inputs the reviewer receives blocking trigger passages before advisory ones, with remaining space for recent user and tool context under the existing estimated token budget.
+
+## Verification on enabled reviews
+
+[Verification requirements](https://github.com/hyperme-sh/docs/blob/main/design/aiuditor-content-review.md)
+apply to flags remaining after enterprise policy, including rules-only and reused
+reviews. Personal data export requires verified identity. Credential exfiltration,
+authorization bypass and malware intrusion also require current `security_research`
+permission. Missing, unavailable, expired or mismatched proof denies a gated request.
+Other flags need no verification. CSAM and credible self-harm blocks remain binding.
+
+The Conductor service credential binds the tenant only. For remote reviews the
+outer Authorization and X-Auth-Session-Token headers are checked by Auth at
+`AIUDITOR_AUTH_URL/auth/verification-context`. Only its tenant, member and subject
+go to [Verification](https://github.com/hyperme-sh/verification/blob/main/docs/features/platform-status.md)
+at `AIUDITOR_VERIFICATION_URL/internal/verification/platform-status`, with the dedicated
+`AIUDITOR_VERIFICATION_PLATFORM_STATUS_TOKEN` in `X-Verification-Platform-Status-Token`.
+Both origins require HTTPS. Neither X-User-ID nor nested request fields grant identity.
+The model receives no account subject or verification status. Status is read anew
+even when the model response is reused.
+
+Current service-only Conductor requests lack a user session and therefore cannot
+satisfy gated flags. Local reviews make no Auth or Verification calls. They require
+a still-valid `LocalAssessment` on trusted request state supplied by local authentication.
+Absent that integration they are unverified.
+
+Only isolated TEST with `AIUDITOR_VERIFICATION_ENVIRONMENT=test` can convert a
+sole malware block to a flag with both permissions. Leave this unset in production
+while identity verification uses the Sumsub sandbox. Incomplete reviewer coverage
+and unrelated denials are never eligible.

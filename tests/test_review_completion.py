@@ -121,9 +121,9 @@ async def test_rules_only_metrics_follow_commit(monkeypatch):
         content_review=pipeline.ContentReviewState(caller, ContentReviewStore(), FIXTURE_PACK),
     )
     request = SimpleNamespace(app=SimpleNamespace(state=state), headers={})
-    before = count(metrics.RULES_ONLY, CLASS, 'allow_flagged')
+    before = count(metrics.RULES_ONLY, CLASS, 'deny')
     await review_async(request, store, tenant, request_for(FLAG))
-    assert count(metrics.RULES_ONLY, CLASS, 'allow_flagged') == before + 1
+    assert count(metrics.RULES_ONLY, CLASS, 'deny') == before + 1
     events = persist.rows['service_outbox'][str(tenant)]
     assert len(events) == 1
     assert PRIVATE not in str(events)
@@ -135,7 +135,7 @@ async def test_rules_only_metrics_follow_commit(monkeypatch):
     monkeypatch.setattr('aiuditor_service.atomic_events._commit_memory', fail_commit)
     with pytest.raises(RuntimeError, match='rollback'):
         await review_async(request, store, tenant, request_for(FLAG))
-    assert count(metrics.RULES_ONLY, CLASS, 'allow_flagged') == before + 1
+    assert count(metrics.RULES_ONLY, CLASS, 'deny') == before + 1
     assert len(persist.rows['service_outbox'][str(tenant)]) == 1
 
 

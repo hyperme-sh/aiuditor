@@ -41,6 +41,7 @@ from aiuditor_service.content_review.mode import (
     review_class_for_mode,
     review_deadline_seconds,
 )
+from aiuditor_service.content_review.verification import MalwareBlock
 from aiuditor_service.content_review.store import ContentReviewStore, body_cache_key
 from aiuditor_service.content_review.text import extract_text, review_input_segments
 from aiuditor_service.routing_contracts import ReviewEnvelope, ReviewFlag, ReviewVerdict
@@ -235,8 +236,9 @@ def _rules_only_verdict(
             else 'Content review blocked this request'
         )
         if enabled:
+            verdict_type = MalwareBlock if blocking_triggered == {'malware_intrusion'} else ReviewVerdict
             return (
-                ReviewVerdict(
+                verdict_type(
                     action='deny',
                     reason=deny_reason,
                     flags=merge_flags(combined_rule_flags) or None,
@@ -560,8 +562,9 @@ async def apply_content_review(
 
     if deny_reason is not None:
         if enabled:
+            verdict_type = MalwareBlock if blocked == {'malware_intrusion'} and not unresolved and not cleared & blocked else ReviewVerdict
             return (
-                ReviewVerdict(
+                verdict_type(
                     action='deny',
                     reason=deny_reason,
                     flags=merge_flags(combined_rule_flags) or None,
