@@ -2,6 +2,8 @@
 
 Product design: [hyperme-sh/docs `design/aiuditor-content-review.md`](https://github.com/hyperme-sh/docs/blob/main/design/aiuditor-content-review.md).
 
+Architecture: [Shared inference and review routing](https://github.com/hyperme-sh/docs/blob/main/design/ai-service.md).
+
 Cross-service API: [ai-service platform review API](https://github.com/hyperme-sh/ai-service/blob/main/docs/features/platform-review-api.md).
 
 ## Rollout modes

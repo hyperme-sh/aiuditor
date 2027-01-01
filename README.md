@@ -172,6 +172,12 @@ pins or moving channels. Existing-database adoption still requires schema compat
 
 ### Internal prompt evaluation
 
+Customer model reviews go through [ai-service](https://github.com/hyperme-sh/docs/blob/main/design/ai-service.md)
+using `aiuditor.review`. AIuditor applies policy, returns the verdict to Conductor,
+and keeps review records in its own database. See [content review](docs/features/content-review.md)
+for rollout modes and the rules-only fallback. Shadow reviews use
+`aiuditor.internal_evaluation` and leave the customer verdict unchanged.
+
 AIuditor's internal prompt evaluation needs service-identity inference. Plane
 owns placement and Gateway mediates host access through its normal access checks.
 The evaluation must stay outside renter leases, contracts and accounting. The
