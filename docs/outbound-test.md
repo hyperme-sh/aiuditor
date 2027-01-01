@@ -2,7 +2,7 @@
 
 The existing service and internal relay start as before. The optional TEST
 worker opens no listener. It sends one bounded batch per invocation of
-`python -m aiuditor_service.outbound` and exits. No enrollment file setting
+`python -m aiuditor_service.outbound` and exits. An unset outbound host
 means no work. No deployment or enrollment is enabled by this change.
 
 Use an isolated TEST database with the owner schema and the disposable
@@ -11,20 +11,31 @@ creates and drops that database. This table is separate from production
 migrations. The worker reads the owner's committed events, including prior
 events still present in that fixture, without modifying delivery status.
 
-The trusted TEST enrollment file named by `AIUDITOR_TEST_OUTBOUND_ENROLLMENT`
-contains the approved DNS host or IPv4 address (`host`), `tenant` and
-`instance` UUIDs, permitted `purposes` and a random, dedicated `token`.
-Provision a distinct bearer credential per enrollment at the peer and keep
-the file private. The database connection uses the owner's `DATABASE_URL`.
-The fixture provisions both sides in memory. There is no discovery, automatic
-enrollment, production credential issuance or new human decision authority.
+## TEST settings
+
+The worker consumes ordinary environment settings managed through Infra
+`config/` and its environment sync. No enrollment file is read.
+
+| Setting | Meaning |
+| --- | --- |
+| `AIUDITOR_TEST_OUTBOUND_HOST` | Approved DNS name or IPv4 address. Omit to disable the worker. |
+| `AIUDITOR_TEST_OUTBOUND_TENANT` | Enrolled tenant UUID |
+| `AIUDITOR_TEST_OUTBOUND_INSTANCE` | Enrolled instance UUID |
+| `AIUDITOR_TEST_OUTBOUND_PURPOSES` | Comma-separated subset of approval, enforcement and audit |
+| `AIUDITOR_TEST_OUTBOUND_TOKEN` | Secret bearer credential unique to the enrollment |
+| `DATABASE_URL` | Existing owner database connection |
+
+Once the host is present, missing or empty values report the setting name.
+The scheduled fixture uses a disposable enrollment. No live endpoint or
+credentials are activated by this prototype.
 
 ## Protocol
 
-Each POST to `/test/aiuditor/v1/events` uses HTTP/3 over UDP 443. A timeout or
+Testing outbound UDP reachability and recovery on TCP-only networks is an
+explicit goal of #115. Each POST to `/test/aiuditor/v1/events` uses HTTP/3 over UDP 443. A timeout or
 connection failure retries the same request using HTTPS on TCP 443. Both
 verify the configured origin with TLS. Neither follows redirects. An HTTP
-refusal or invalid receipt leaves the operation pending for the next run.
+refusal leaves the operation pending for the next run.
 A logical session is the enrollment and can span independent connections.
 
 The peer checks the bearer token against live enrollment on **every** message,
@@ -40,15 +51,13 @@ outcome. Each notice carries those identifiers, the original event UUID as
 
 Only these metadata projections leave the worker. They report existing facts
 and cannot resolve approvals or command the local service. The peer commits
-its effect and receipt together under (tenant, instance, operation). Reusing
-that identity with different facts is a conflict. A matching retry returns
-the original receipt without repeating the effect. The response is 204 with
-`X-Receipt` equal to the lowercase SHA-256 digest of the exact compact JSON
-bytes sent by the worker. The sender marks only that queue row delivered.
-Keep the TEST queue and peer receipts through retries and credential rotation.
+the effect under (tenant, instance, operation) before returning a 2xx status.
+A matching retry succeeds without repeating the effect. Reusing the same key
+with different facts is a conflict. Only a 2xx response marks the corresponding
+queue row delivered.
 
-PR CI covers authorization, projections, transport selection and receipt
-checks. Scheduled PostgreSQL CI runs `integration/test_outbound_postgres.py`
+PR CI covers configuration, authorization, projections and transport selection.
+Scheduled PostgreSQL CI runs `integration/test_outbound_postgres.py`
 against a loopback peer on a shared ephemeral UDP/TCP port with a disposable
 CA. It exercises the internal relay, QUIC, loss of UDP, a lost reply after
 commit, reconnect and revoked enrollment. The test peer is the only listener.

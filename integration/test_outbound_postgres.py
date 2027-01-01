@@ -29,7 +29,7 @@ HOST = "127.0.0.1"
 
 
 class Peer:
-    """An authenticated inbox. The enforcement effect and receipt commit together."""
+    """An authenticated inbox. Each operation commits its effect once."""
 
     def __init__(self, engine, grant):
         self.engine = engine
@@ -42,26 +42,26 @@ class Peer:
         try:
             notice = authenticate(self.grant, authorization, body)
         except PermissionError:
-            return 403, ""
+            return 403
         params = dict(tenant=notice.tenant, instance=notice.instance,
-                      operation=notice.operation, receipt=notice.receipt(),
+                      operation=notice.operation, subject=notice.subject, kind=notice.kind, outcome=notice.outcome,
                       purpose=notice.purpose)
         with self.engine.begin() as db:
             inserted = db.scalar(text("""
                 INSERT INTO test_peer_inbox VALUES
-                (:tenant, :instance, :operation, :receipt, :purpose)
-                ON CONFLICT DO NOTHING RETURNING receipt
+                (:tenant, :instance, :operation, :subject, :kind, :outcome, :purpose)
+                ON CONFLICT DO NOTHING RETURNING operation
             """), params)
             if inserted is None:
-                prior = db.scalar(text("""
-                    SELECT receipt FROM test_peer_inbox
+                prior = db.execute(text("""
+                    SELECT subject, kind, outcome FROM test_peer_inbox
                     WHERE tenant=:tenant AND instance=:instance AND operation=:operation
-                """), params)
-                if prior != notice.receipt():
-                    return 409, ""
+                """), params).one()
+                if tuple(prior) != (notice.subject, notice.kind, notice.outcome):
+                    return 409
             elif notice.purpose == "enforcement":
                 db.execute(text("INSERT INTO test_effect VALUES (:operation)"), params)
-        return 204, notice.receipt()
+        return 204
 
     async def tcp(self, reader, writer):
         try:
@@ -70,11 +70,11 @@ class Peer:
             assert line == f"POST {transport.PATH} HTTP/1.1"
             headers = {k.lower(): v for k, v in (f.split(": ", 1) for f in fields)}
             body = await reader.readexactly(int(headers["content-length"]))
-            status, receipt = self.accept("tcp", headers["authorization"], body)
+            status = self.accept("tcp", headers["authorization"], body)
             if self.interrupt:
                 return
             writer.write((
-                f"HTTP/1.1 {status} Result\r\nX-Receipt: {receipt}\r\n"
+                f"HTTP/1.1 {status} Result\r\nContent-Length: 0\r\n"
                 "Connection: close\r\n\r\n"
             ).encode())
             await writer.drain()
@@ -104,9 +104,9 @@ class TestPeerProtocol(QuicConnectionProtocol):
             elif isinstance(item, DataReceived):
                 self.body.extend(item.data)
                 if item.stream_ended:
-                    status, receipt = self.peer.accept("udp", self.authorization, bytes(self.body))
+                    status = self.peer.accept("udp", self.authorization, bytes(self.body))
                     self.http.send_headers(item.stream_id, [
-                        (b":status", str(status).encode()), (b"x-receipt", receipt.encode()),
+                        (b":status", str(status).encode()),
                     ], end_stream=True)
                     self.transmit()
 
@@ -119,7 +119,8 @@ def owner(isolated_owner_db):
         with engine.begin() as db:
             db.execute(text(QUEUE))
             db.execute(text("""CREATE TABLE test_peer_inbox (
-                tenant uuid, instance uuid, operation uuid, receipt text, purpose text,
+                tenant uuid, instance uuid, operation uuid, subject uuid,
+                kind text, outcome text, purpose text,
                 PRIMARY KEY (tenant, instance, operation))"""))
             db.execute(text("CREATE TABLE test_effect (operation uuid)"))
         yield engine

@@ -16,7 +16,12 @@ QUIC_TIMEOUT = 3
 
 
 class Rejected(Exception):
-    """The peer responded without a matching acceptance receipt."""
+    """The peer refused the operation."""
+
+
+def check_status(status):
+    if not 200 <= status < 300:
+        raise Rejected("Delivery refused")
 
 
 class Client(QuicConnectionProtocol):
@@ -51,9 +56,10 @@ class Client(QuicConnectionProtocol):
         if self.reply.cancelled():
             raise ConnectionError("Peer disconnected before acknowledgement")
         result = self.reply.result()
-        if result.get(b":status") != b"204":
-            raise Rejected("HTTP/3 delivery refused")
-        return result.get(b"x-receipt", b"").decode("ascii")
+        status = result.get(b":status", b"")
+        if len(status) != 3 or not status.isdigit():
+            raise Rejected("Invalid HTTP/3 status")
+        check_status(int(status))
 
 
 async def quic_post(host, headers, body, ca_file):
@@ -68,18 +74,14 @@ async def tcp_post(host, headers, body, ca_file):
     async with httpx.AsyncClient(verify=context, trust_env=False) as client:
         async with client.stream("POST", f"https://{host}:{PORT}{PATH}",
                                  headers=headers, content=body) as response:
-            if response.status_code != 204:
-                raise Rejected("HTTPS delivery refused")
-            return response.headers.get("x-receipt", "")
+            check_status(response.status_code)
 
 
-async def deliver(host, token, body, receipt, ca_file=None):
+async def deliver(host, token, body, ca_file=None):
     headers = {"authorization": f"Bearer {token}", "content-type": "application/json"}
     try:
         async with asyncio.timeout(QUIC_TIMEOUT):
-            result = await quic_post(host, headers, body, ca_file)
+            await quic_post(host, headers, body, ca_file)
     except (TimeoutError, OSError):
         async with asyncio.timeout(6):
-            result = await tcp_post(host, headers, body, ca_file)
-    if result != receipt:
-        raise Rejected("Missing or mismatched operation receipt")
+            await tcp_post(host, headers, body, ca_file)

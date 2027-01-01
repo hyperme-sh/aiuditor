@@ -65,23 +65,22 @@ def test_endpoint_is_a_host_only(grant, host):
 async def test_same_request_over_https_after_quic_loss(monkeypatch, grant, failure):
     assert transport.PORT == 443
     udp = AsyncMock(side_effect=failure)
-    tcp = AsyncMock(return_value="receipt")
+    tcp = AsyncMock(return_value=None)
     monkeypatch.setattr(transport, "quic_post", udp)
     monkeypatch.setattr(transport, "tcp_post", tcp)
-    await transport.deliver(grant.host, grant.token.get_secret_value(), b"notice", "receipt")
+    await transport.deliver(grant.host, grant.token.get_secret_value(), b"notice")
     assert udp.await_args == tcp.await_args
     assert tcp.await_count == 1
 
 
 @pytest.mark.asyncio
-async def test_no_fallback_on_refusal_or_bad_receipt(monkeypatch, grant):
+async def test_no_fallback_on_refusal(monkeypatch, grant):
     udp, tcp = AsyncMock(), AsyncMock()
     monkeypatch.setattr(transport, "quic_post", udp)
     monkeypatch.setattr(transport, "tcp_post", tcp)
-    for result in ("wrong", transport.Rejected("revoked")):
-        udp.side_effect = [result]
-        with pytest.raises(transport.Rejected):
-            await transport.deliver(grant.host, grant.token.get_secret_value(), b"notice", "receipt")
+    udp.side_effect = transport.Rejected("revoked")
+    with pytest.raises(transport.Rejected):
+        await transport.deliver(grant.host, grant.token.get_secret_value(), b"notice")
     tcp.assert_not_awaited()
 
 
@@ -90,3 +89,54 @@ async def test_internal_mode_does_not_connect():
     from aiuditor_service.outbound import run_once
 
     assert await run_once(None) == 0
+
+
+@pytest.fixture
+def settings(monkeypatch, grant):
+    from aiuditor_service.outbound import __main__ as worker
+
+    for key, value in {
+        "HOST": grant.host, "TENANT": str(grant.tenant), "INSTANCE": str(grant.instance),
+        "PURPOSES": "approval, enforcement,audit", "TOKEN": grant.token.get_secret_value(),
+    }.items():
+        monkeypatch.setenv(worker.PREFIX + key, value)
+    return worker
+
+
+def test_synced_enrollment(settings, grant, monkeypatch):
+    assert settings.enrollment() == grant
+    monkeypatch.delenv(settings.PREFIX + "HOST")
+    assert settings.enrollment() is None
+
+
+@pytest.mark.parametrize("name", ["HOST", "TENANT", "INSTANCE", "PURPOSES", "TOKEN", "DATABASE_URL"])
+@pytest.mark.parametrize("value", [None, "  "])
+def test_configuration_names_missing_setting(settings, monkeypatch, name, value):
+    key = name if name == "DATABASE_URL" else settings.PREFIX + name
+    if value is None:
+        monkeypatch.delenv(key, raising=False)
+        if name == "HOST":
+            settings.main()
+            return
+    else:
+        monkeypatch.setenv(key, value)
+    with pytest.raises(ValueError, match=key):
+        settings.main()
+
+
+def test_invalid_credential_is_not_printed(settings, monkeypatch):
+    monkeypatch.setenv(settings.PREFIX + "TOKEN", "short-value")
+    with pytest.raises(ValueError, match="AIUDITOR_TEST_OUTBOUND_TOKEN") as error:
+        settings.enrollment()
+    assert "short-value" not in str(error.value)
+
+
+@pytest.mark.parametrize("status", [200, 201, 204, 299])
+def test_success_status_alone_acknowledges_delivery(status):
+    transport.check_status(status)
+
+
+@pytest.mark.parametrize("status", [100, 300, 403, 409, 503])
+def test_unsuccessful_response_keeps_operation_pending(status):
+    with pytest.raises(transport.Rejected):
+        transport.check_status(status)

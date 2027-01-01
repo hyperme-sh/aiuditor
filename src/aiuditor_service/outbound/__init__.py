@@ -1,7 +1,6 @@
 """Opt-in TEST relay for an isolated AIuditor deployment."""
 
 import asyncio
-import hashlib
 import hmac
 from typing import Literal
 from uuid import UUID
@@ -56,9 +55,6 @@ class Notice(BaseModel):
                 or self.purpose not in grant.purposes):
             raise PermissionError("Message outside enrollment scope")
 
-    def receipt(self):
-        return hashlib.sha256(self.model_dump_json().encode()).hexdigest()
-
 
 def project(grant, event_id, envelope):
     payload = envelope.payload
@@ -95,7 +91,7 @@ CREATE TABLE test_aiuditor_pending (
 
 
 def enqueue(db, grant, event_id, envelope):
-    """Stage in the caller's transaction. Retain receipts for producer retries."""
+    """Stage in the caller's transaction. Retain delivered rows for producer retries."""
     notice = project(grant, event_id, envelope)
     params = {"tenant": notice.tenant, "instance": notice.instance,
               "operation": notice.operation, "purpose": notice.purpose, "body": notice.model_dump_json()}
@@ -137,7 +133,7 @@ async def drain_test_batch(engine, grant: Enrollment, *, ca_file=None):
         if notice.operation != operation:
             raise ValueError("Queue operation mismatch")
         await deliver(grant.host, grant.token.get_secret_value(),
-                      notice.model_dump_json().encode(), notice.receipt(), ca_file)
+                      notice.model_dump_json().encode(), ca_file)
         await asyncio.to_thread(acknowledge, operation)
     return len(rows)
 
