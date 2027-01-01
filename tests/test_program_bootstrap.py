@@ -100,3 +100,54 @@ async def test_lifespan_failure_stops_all_workers(app):
     assert app.state.program_bootstrap_task.done()
     assert app.state.hydrate_task.done()
     assert app.state.crawl_task.done()
+
+
+@pytest.mark.parametrize("role,tier", [(AiuditorRole.WITNESS, "test"), (AiuditorRole.OPERATOR, "production")])
+async def test_halo_fixture_is_test_operator_only(monkeypatch, role, tier):
+    monkeypatch.setenv("HYPERMESH_DEPLOYMENT_TIER", tier)
+    store = SuiteStore()
+    app = SimpleNamespace(state=SimpleNamespace(aiuditor_role=role, suite_store=store))
+    await run_program_bootstrap(app, stop=asyncio.Event())
+    assert not store.list_for(MARKETPLACE_TENANT_ID)
+
+
+async def test_halo_fixture_is_idempotent_and_preserves_operator_choices(monkeypatch):
+    monkeypatch.setenv("HYPERMESH_DEPLOYMENT_TIER", "test")
+    tenant = MARKETPLACE_TENANT_ID
+    store = SuiteStore()
+    app = SimpleNamespace(state=SimpleNamespace(aiuditor_role=AiuditorRole.OPERATOR, suite_store=store))
+    put_suite_member(store, tenant, SuiteMemberCreate(
+        class_id="amd-ryzen-ai-max-395", catalog_id="operator-model", pack_id="thin-v1"))
+    for _ in range(2):
+        await run_program_bootstrap(app, stop=asyncio.Event())
+        assert {row.class_id: row.catalog_id for row in store.list_for(tenant)} == {
+            "amd-ryzen-ai-max-395": "operator-model",
+            "amd-ryzen-ai-max-495": "native-llama-3.1-8b-q4-amd-ryzen-ai-max-495",
+        }
+    assert all(not rows for table, rows in store.persist.snapshot().items() if table != "suite_members")
+
+
+async def test_authenticated_halo_program_and_measured_reference(app, http_client, tenant_a, monkeypatch):
+    from aiuditor_service.program_bootstrap import HALO_TEST_SUITE
+    from test_lab_reporting import KEY, report, signed
+
+    monkeypatch.setenv("AIUDITOR_LAB_REPORT_KEY", KEY)
+    monkeypatch.setenv("AIUDITOR_PROGRAM_READ_TOKEN", "certification-list-reader")
+    monkeypatch.setenv("AIUDITOR_PROGRAM_READ_TENANT_ID", str(tenant_a))
+    headers = {"X-Tenant-ID": str(tenant_a), "X-Internal-Token": "certification-list-reader"}
+    assert bootstrap_core_suite(app.state.suite_store, tenant_a, HALO_TEST_SUITE) == 2
+    for hardware, catalog, pack in HALO_TEST_SUITE:
+        params = {"class_id": hardware}
+        suite = await http_client.get("/api/v1/aiuditor/suite", headers=headers, params=params)
+        assert [(r["class_id"], r["catalog_id"], r["pack_id"]) for r in suite.json()] == [(hardware, catalog, pack)]
+        url = "/api/v1/aiuditor/envelopes"
+        assert (await http_client.get(url, headers=headers, params=params)).json() == []
+        body = report(tenant_a, origin="qualification")
+        body["envelope"].update(class_id=hardware, catalog_id=catalog, context=16384,
+                                thermal_c=None, runtime="vulkan-llama-bench-depth-v1")
+        req = signed(body)
+        req["headers"]["If-None-Match"] = "*"
+        created = await http_client.post(url + "/initial", **req)
+        assert created.status_code == 201, created.text
+        rows = (await http_client.get(url, headers=headers, params=params)).json()
+        assert len(rows) == 1 and rows[0]["measurement_verified"] and rows[0]["catalog_id"] == catalog

@@ -461,3 +461,12 @@ control plane token registry. Startup reports invalid setting names together
 without logging their values. The image manages its own public schema and
 local tenant reference metadata. Machine credential state stays behind the
 AIuditor API. Plane receives no AIuditor database credentials.
+
+### Managed TEST Halo programs
+
+The private operator with `HYPERMESH_DEPLOYMENT_TIER=test` fills empty
+marketplace suites for AMD Ryzen AI Max 395 and 495. Each uses pack-v1 and
+its own `native-llama-3.1-8b-q4-<class_id>` catalog. Existing operator choices
+survive restarts. This creates no measurement, authorization or approval.
+Plane must bind the reviewed model and submit signed qualification measurements
+through the existing conditional envelope API before recertification.
