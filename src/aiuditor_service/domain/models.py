@@ -144,7 +144,7 @@ class ConnectionClassify(BaseModel):
 
 
 class AuditorGrant(BaseModel):
-    """Grant metadata for pulling receipts. Hypermesh retains the Ed25519-signed ticket."""
+    """Grant metadata for audit retrieval. Hypermesh retains the Ed25519-signed ticket."""
 
     connection_id: uuid.UUID
     lease_id: uuid.UUID

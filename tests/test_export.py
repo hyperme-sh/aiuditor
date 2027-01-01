@@ -105,6 +105,7 @@ def test_grant_export_is_lock_fields_only():
 
 def test_ticket_descriptions_in_openapi(app):
     schemas = app.openapi()["components"]["schemas"]
+    assert "audit retrieval" in schemas["AuditorGrant"]["description"]
     for model in ("AuditorGrant", "ServiceAllocate"):
         description = schemas[model]["description"]
         assert "Ed25519" in description
