@@ -605,8 +605,7 @@ class SqlPersistSession:
         sync = url.replace("postgresql+asyncpg://", "postgresql+psycopg://")
         if sync.startswith("postgresql://") and "+" not in sync.split("://", 1)[0]:
             sync = "postgresql+psycopg://" + sync.split("postgresql://", 1)[1]
-        from aiuditor_service.database_pool import client_limits
-        engine = create_engine(sync, **client_limits(4))
+        engine = create_engine(sync)
         return cls(sessionmaker(engine, expire_on_commit=False))
 
     def create_envelope(self, payload: dict[str, Any]) -> bool:
