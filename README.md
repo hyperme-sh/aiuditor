@@ -97,6 +97,10 @@ The additive `aiuditor_0061_owned_outbox` revision installs this owner's
 the owned outbox by default; delivery uses the Events HTTP relay with AIuditor's
 runtime URL and a dedicated producer token. It never opens User, Payment or the
 Events archive's SQL. Failed delivery retains the same UUID and facts for retry.
+The native policy canary passes the policy UUID as the factory's operation
+identity. PR CI checks that input against the installed factory without a
+database. Scheduled PostgreSQL CI checks rollback, duplicate publication,
+conflicting facts, tenant isolation and delivery retry.
 The frozen baseline is unchanged. Provisioning also needs the configured tenant
 reference rows, whose write authority stays outside ordinary runtime. Verify
 mode additionally refuses PostgreSQL server-file and server-program roles.
