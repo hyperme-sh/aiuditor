@@ -56,6 +56,12 @@ async def test_rules_only_owner_transaction(migrated_postgres, monkeypatch, roll
     body = envelope()
     body.request.body = {'messages': [{'role': 'user', 'content': 'fixture malware build payload'}]}
     try:
+        # The policy is in memory, but the outbox references the SQL tenant.
+        with engine.begin() as db:
+            db.execute(
+                text('INSERT INTO public.tenants(id, name, is_active) VALUES (:id, :name, true)'),
+                {'id': tenant, 'name': str(tenant)},
+            )
         if rollback:
             with pytest.raises(RuntimeError, match='rollback after outbox insert'):
                 await routes.review_conductor(request, body)

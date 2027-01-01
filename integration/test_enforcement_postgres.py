@@ -72,7 +72,10 @@ async def test_claim_releases_connection_and_fences_takeover(migrated_postgres):
         tenant, op = uuid.uuid4(), uuid.uuid4()
         with engine.begin() as db:
             db.execute(text("SELECT set_config('app.current_tenant_id', :tenant, true)"), {"tenant": str(tenant)})
-            db.execute(text("INSERT INTO tenants(id,name,is_active) VALUES(:tenant,'test',true)"), {"tenant": tenant})
+            db.execute(
+                text("INSERT INTO tenants(id,name,is_active) VALUES(:tenant,:name,true)"),
+                {"tenant": tenant, "name": str(tenant)},
+            )
             db.execute(text("""
                 INSERT INTO aiuditor_violations(id,tenant_id,contract_id,kind,action,created_at)
                 VALUES(:op,:tenant,:contract,'abuse','stop',now())
