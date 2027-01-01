@@ -197,7 +197,7 @@ class LeaseView:
 
 @dataclass(frozen=True)
 class IssuedGrant:
-    """Minted purpose=ir ticket metadata. HMAC blob stays on Hypermesh."""
+    """Metadata for a purpose=ir grant. Hypermesh retains the Ed25519-signed ticket."""
 
     lease_id: uuid.UUID
     device_id: uuid.UUID
@@ -207,7 +207,7 @@ class IssuedGrant:
 
 @dataclass(frozen=True)
 class OfferedLease:
-    """Offered lease for a catalog host row. HMAC stays on Hypermesh."""
+    """Catalog host lease offer. Hypermesh retains the Ed25519-signed ticket."""
 
     lease_id: uuid.UUID
     device_id: uuid.UUID

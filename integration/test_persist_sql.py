@@ -1,6 +1,6 @@
 """Bounce-proof SqlPersistSession against a migrated Postgres.
 
-Skipped without Docker. Prompt bodies and HMAC tickets stay off the row.
+Skipped without Docker. Prompt bodies and signed tickets stay off the row.
 """
 
 from __future__ import annotations

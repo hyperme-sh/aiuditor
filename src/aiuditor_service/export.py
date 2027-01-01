@@ -1,6 +1,6 @@
 """Tenant-scoped grant export. Derived copy, not the SoT.
 
-Contracts, violations, and approvals only. Prompt bodies, HMAC tickets,
+Contracts, violations, and approvals only. Prompt bodies, signed tickets,
 and raw credentials stay off the file. IR receipts stay on the door.
 """
 

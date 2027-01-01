@@ -398,8 +398,11 @@ commit before lab dispatch, and a named verdict and its event commit before
 retryable catalog promotion. Catalog allocation commits signed authority before
 requesting a remote lease; the returned binding and event commit together. A failed
 event write leaves the signed contract available to reconcile the issued lease.
-Auditor ticket metadata is retained before binding so an outbox failure retries
-the same issued ticket; this internal metadata is excluded from API responses.
+Hypermesh retains the Ed25519-signed ticket. AIuditor keeps the metadata
+needed to retry the same grant after an outbox failure. The auditor grant
+response exposes the lease and device references, purpose and expiry, while
+internal retry metadata stays private. Signed ticket bodies stay out of
+AIuditor grant records, exports and witness snapshots.
 SQL pool checkout uses a separate bounded executor so waiters cannot starve route
 workers; cancellation returns the connection. Events never become authorization decisions.
 

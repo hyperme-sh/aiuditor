@@ -2,7 +2,7 @@
 
 SQLAlchemy + Alembic + tenant_id + RLS live in controlplane-db (0025 + 0029).
 Tests use MemoryPersistSession so they run without Postgres. Production hydrates
-from SQL when DATABASE_URL is a real server. Prompt bodies, HMAC tickets, and
+from SQL when DATABASE_URL is a real server. Prompt bodies, signed tickets, and
 sibling TURN/oracle/payment rows stay off these tables.
 """
 
