@@ -3,6 +3,7 @@ import uuid
 
 import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from cryptography.hazmat.primitives.asymmetric.mldsa import MLDSA65PrivateKey
 from fastapi import HTTPException
 
 from aiuditor_service.capability_contracts import (
@@ -113,3 +114,26 @@ def test_retired_keys_expired_policy_and_bounded_state(signed_call):
     assert error.value.status_code == 429
     state["capability_calls"] = [["old", "old", NOW]]
     assert len(review(state, body, NOW)[0]["capability_calls"]) == 1
+
+
+def test_capability_review_after_machine_key_migration(signed_call):
+    legacy, _ = signed_call
+    assert b'"algorithm"' not in signing_message(legacy)
+    key = MLDSA65PrivateKey.generate()
+    body = CapabilityReview.model_validate(legacy.model_dump() | {
+        "algorithm": "ML-DSA-65",
+        "public_key": base64.b64encode(key.public_key().public_bytes_raw()).decode(),
+        "signature": "A" * 4412,
+    })
+    assert b'"algorithm":"ML-DSA-65"' in signing_message(body)
+    body.signature = base64.b64encode(key.sign(signing_message(body))).decode()
+    state = {
+        "public_key": body.public_key,
+        "previous_key": legacy.public_key,
+        "previous_until": NOW - 1,
+        "capability_policy": policy(body),
+    }
+    with pytest.raises(HTTPException, match="retired"):
+        review(state, legacy, NOW)
+    _, result = review(state, body, NOW)
+    assert result["decision"] == "allow"

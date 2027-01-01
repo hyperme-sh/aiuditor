@@ -28,8 +28,29 @@ def encoded_length(size):
     return 4 * ((size + 2) // 3)
 
 
-class Proof(BaseModel):
+class MachineSignature(BaseModel):
     model_config = ConfigDict(extra="forbid")
+    algorithm: Algorithm = "Ed25519"
+    public_key: str = Field(max_length=encoded_length(max(KEY_BYTES.values())))
+    signature: str = Field(
+        max_length=encoded_length(max(SIGNATURE_BYTES.values())), repr=False
+    )
+
+    @model_validator(mode="after")
+    def validate_lengths(self):
+        if len(self.public_key) != encoded_length(KEY_BYTES[self.algorithm]):
+            raise ValueError("Invalid machine key length")
+        if len(self.signature) != encoded_length(SIGNATURE_BYTES[self.algorithm]):
+            raise ValueError("Invalid machine signature length")
+        return self
+
+    def verify(self, data):
+        public_key(self.public_key, self.algorithm).verify(
+            decode_exact(self.signature, SIGNATURE_BYTES[self.algorithm]), data
+        )
+
+
+class Proof(MachineSignature):
     authority_id: str = Field(
         min_length=1, max_length=128, pattern=r"^[A-Za-z0-9._:-]+$"
     )
@@ -40,23 +61,14 @@ class Proof(BaseModel):
     device_id: uuid.UUID
     request_id: uuid.UUID
     nonce: str = Field(pattern=r"^[a-f0-9]{64}$")
-    algorithm: Algorithm = "Ed25519"
-    public_key: str = Field(max_length=encoded_length(max(KEY_BYTES.values())))
     issued_at: int = Field(strict=True)
-    signature: str = Field(
-        max_length=encoded_length(max(SIGNATURE_BYTES.values())), repr=False
-    )
     next_public_key: str = Field(
         default="", max_length=encoded_length(max(KEY_BYTES.values()))
     )
     next_algorithm: Algorithm | None = None
 
     @model_validator(mode="after")
-    def validate_lengths(self):
-        if len(self.public_key) != encoded_length(KEY_BYTES[self.algorithm]):
-            raise ValueError("Invalid machine key length")
-        if len(self.signature) != encoded_length(SIGNATURE_BYTES[self.algorithm]):
-            raise ValueError("Invalid machine signature length")
+    def validate_rotation(self):
         if self.next_public_key or self.next_algorithm:
             size = KEY_BYTES[self.next_algorithm or self.algorithm]
             if len(self.next_public_key) != encoded_length(size):
@@ -110,9 +122,7 @@ def verified_proof(tid, p, now):
     if abs(now - p.issued_at) > 60:
         raise HTTPException(401, "Machine proof expired; synchronize the host clock")
     try:
-        public_key(p.public_key, p.algorithm).verify(
-            decode_exact(p.signature, SIGNATURE_BYTES[p.algorithm]), message(tid, p)
-        )
+        p.verify(message(tid, p))
     except (InvalidSignature, ValueError):
         raise HTTPException(401, "Invalid machine proof") from None
     if p.next_public_key:

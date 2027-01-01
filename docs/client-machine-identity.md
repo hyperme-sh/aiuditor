@@ -44,4 +44,5 @@ possibly empty next key and any contract ID, each prefixed by one LF.
 
 Keep the original separators and add no final newline after an extension.
 The verifier never retries with a different algorithm. This service change
-does not switch existing clients or change capability-contract signatures.
+does not switch existing clients. See [capability reviews](host-capabilities.md)
+for how the same registered key signs calls.

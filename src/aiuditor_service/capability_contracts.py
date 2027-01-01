@@ -14,7 +14,7 @@ from cryptography.exceptions import InvalidSignature
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from aiuditor_service.machine_proof import public_key
+from aiuditor_service.machine_proof import MachineSignature
 
 Digest = Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")]
 Name = Annotated[str, Field(min_length=1, max_length=128, pattern=r"^[A-Za-z0-9][A-Za-z0-9._/-]*$")]
@@ -66,7 +66,7 @@ class CapabilityPolicy(StrictModel):
         return value
 
 
-class CapabilityReview(CapabilityBinding):
+class CapabilityReview(CapabilityBinding, MachineSignature):
     protocol_version: Literal[1]
     authority_id: Identity
     control_plane_id: Identity
@@ -79,14 +79,14 @@ class CapabilityReview(CapabilityBinding):
     issued_at: int = Field(strict=True)
     expires_at: int = Field(strict=True)
     nonce: Digest
-    public_key: str = Field(min_length=44, max_length=44)
-    signature: str = Field(min_length=88, max_length=88, repr=False)
 
 
 def signing_message(body: CapabilityReview) -> bytes:
     # Every field except the signature is bound. Only ASCII strings, integers and
     # UUIDs occur; consumers can reproduce these canonical bytes without floats.
     payload = body.model_dump(mode="json", exclude={"signature"})
+    if body.algorithm == "Ed25519":
+        del payload["algorithm"]  # Preserve the legacy canonical JSON.
     return b"hypermesh-capability-review-v1\n" + json.dumps(
         payload, sort_keys=True, separators=(",", ":"), ensure_ascii=True
     ).encode("ascii")
@@ -99,10 +99,7 @@ def verify_signature(body, now=None):
     ):
         raise HTTPException(401, "Capability call expired or clock invalid")
     try:
-        signature = base64.b64decode(body.signature, validate=True)
-        if len(signature) != 64 or base64.b64encode(signature).decode() != body.signature:
-            raise ValueError()
-        public_key(body.public_key).verify(signature, signing_message(body))
+        body.verify(signing_message(body))
     except (InvalidSignature, ValueError):
         raise HTTPException(401, "Invalid capability signature") from None
 
