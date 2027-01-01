@@ -177,7 +177,7 @@ def test_remote_config_reports_only_invalid_names(monkeypatch, caplog, invalid):
     'https://private-marker.invalid:bad', 'https://private-marker.invalid:65536',
     'https://private-marker.invalid:', 'https://private-marker.invalid:0',
     ' https://private-marker.invalid', 'https://private-marker.invalid\n',
-    'https://private-marker.invalid\t', 'https://private-marker.invalid\x00',
+    'https://private-marker.invalid\t', 'https://private-marker.invalid\x01',
     'https://private-marker.invalid\x7f', 'https://private-marker.invalid/path',
 ])
 async def test_bad_origins_warn_and_return_unverified(monkeypatch, caplog, bad):
