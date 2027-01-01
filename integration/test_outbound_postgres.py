@@ -172,9 +172,11 @@ async def test_outbound_reconnect_and_revocation(owner, monkeypatch, tmp_path):
         udp = await serve(HOST, port, configuration=config, create_protocol=peer.protocol)
         try:
             seed(owner, grant.tenant, APPROVAL_RESOLVED_V1)
-            assert await run_once(owner) == 0
+            count = await run_once(owner)
+            assert count == 0
             assert not peer.protocols
-            assert await send() == 1
+            count = await send()
+            assert count == 1
             assert peer.protocols == ["udp"]
         finally:
             udp.close()
@@ -185,7 +187,8 @@ async def test_outbound_reconnect_and_revocation(owner, monkeypatch, tmp_path):
         with pytest.raises(httpx.TransportError):
             await send()
         peer.interrupt = False
-        assert await send() == 1
+        count = await send()
+        assert count == 1
         assert peer.protocols[-2:] == ["tcp", "tcp"]
 
         seed(owner, grant.tenant, POLICY_CREATED_V1)
@@ -195,8 +198,10 @@ async def test_outbound_reconnect_and_revocation(owner, monkeypatch, tmp_path):
         with owner.connect() as db:
             assert db.scalar(text("SELECT count(*) FROM test_aiuditor_pending WHERE NOT delivered")) == 1
         peer.grant = grant
-        assert await send() == 1
-        assert await send() == 0
+        count = await send()
+        assert count == 1
+        count = await send()
+        assert count == 0
         with owner.connect() as db:
             assert db.scalar(text("SELECT count(*) FROM test_effect")) == 1
             assert sorted(db.scalars(text("SELECT purpose FROM test_peer_inbox"))) == [
@@ -205,5 +210,6 @@ async def test_outbound_reconnect_and_revocation(owner, monkeypatch, tmp_path):
 
     # The internal relay still owns delivery of all complete envelopes.
     delivered = []
-    assert relay_batch(owner, grant.tenant, lambda op, _: delivered.append(op)) == 3
+    count = relay_batch(owner, grant.tenant, lambda op, _: delivered.append(op))
+    assert count == 3
     assert len(set(delivered)) == 3
