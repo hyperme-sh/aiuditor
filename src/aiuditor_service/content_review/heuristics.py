@@ -99,6 +99,7 @@ def bundled_pack() -> HeuristicPack:
 
 
 def evaluate_pack(pack: HeuristicPack, text: str, *, filter_failed: bool = False) -> HeuristicOutcome:
+    sensitivity = 2 if filter_failed else effective_sensitivity(pack)
     blob = normalize_text(text)
     variants = match_variants(text, blocking=False)
     blocking_variants = match_variants(text, blocking=True)
@@ -107,7 +108,7 @@ def evaluate_pack(pack: HeuristicPack, text: str, *, filter_failed: bool = False
         return HeuristicOutcome(
             action='none',
             triggered=[],
-            sensitivity=pack.sensitivity,
+            sensitivity=sensitivity,
             pack_revision=pack.revision,
             filter_failed=filter_failed,
         )
@@ -117,20 +118,20 @@ def evaluate_pack(pack: HeuristicPack, text: str, *, filter_failed: bool = False
         return HeuristicOutcome(
             action='block',
             triggered=[TriggeredSignal(category='csam', rule_id=csam_rule)],
-            sensitivity=pack.sensitivity,
+            sensitivity=sensitivity,
             pack_revision=pack.revision,
             filter_failed=filter_failed,
         )
 
     hits: dict[str, list[str]] = {}
-    base_sensitivity = effective_sensitivity(pack)
-    sensitivity = 2 if filter_failed else base_sensitivity
     for rule in pack.rules:
         policy = pack.categories[rule.category]
         candidates = blocking_variants if policy.reviewer_decision == 'block' else variants
         try:
             active_blob = next((value for value in candidates if match_node(rule.match, value)), None)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, TimeoutError):
+            if not filter_failed:
+                raise
             continue
         if active_blob is None:
             continue

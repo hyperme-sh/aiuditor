@@ -71,7 +71,7 @@ _DEFAULT_SEGMENT_BUDGET = 2000
 
 
 def _estimate_tokens(text: str) -> int:
-    return max(1, len(text) // 4)
+    return max(1, (len(text) + 3) // 4)
 
 
 def message_segments(body: dict[str, Any], *, max_tokens: int = _DEFAULT_SEGMENT_BUDGET) -> list[dict[str, str]]:
@@ -220,6 +220,30 @@ def _has_other_trigger(
     return False
 
 
+def _recent_context(body: dict[str, Any], covered: str, budget: int) -> list[dict[str, str]]:
+    """Spend spare reviewer capacity on the latest user turn and tool results."""
+    messages = body.get('messages')
+    if not isinstance(messages, list) or budget <= 0:
+        return []
+    recent = []
+    for message in reversed(messages):
+        if not isinstance(message, dict) or message.get('role') not in ('user', 'tool'):
+            continue
+        text = _segment(_strings(message))
+        if text and text not in covered:
+            recent.append((message['role'], text))
+        if message['role'] == 'user':
+            break
+    result = []
+    for role, text in reversed(recent):
+        if budget <= 0:
+            break
+        excerpt = text[-budget * 4:]
+        result.append({'role': role, 'text': excerpt})
+        budget -= _estimate_tokens(excerpt)
+    return result
+
+
 def review_input_segments(
     body: dict[str, Any],
     *,
@@ -233,11 +257,13 @@ def review_input_segments(
     from aiuditor_service.content_review.match_engine import match_variants, normalize_text
 
     reserve = (
-        min(_TRIGGER_CONTEXT_TOKEN_RESERVE, max(1, max_tokens // 2))
+        min(_TRIGGER_CONTEXT_TOKEN_RESERVE * len(triggered), max(1, max_tokens // 2))
         if triggered
         else 0
     )
     segment_budget = max(1, max_tokens - reserve) if triggered else max_tokens
+    if _estimate_tokens(full_text) > max_tokens:
+        segment_budget = min(segment_budget, max(1, max_tokens // 2))
     segments = list(message_segments(body, max_tokens=segment_budget))
     covered = '\n'.join(segment['text'] for segment in segments)
     used_tokens = sum(_estimate_tokens(segment['text']) for segment in segments)
@@ -280,4 +306,8 @@ def review_input_segments(
         remaining_tokens = max(0, remaining_tokens - _estimate_tokens(context))
         if span is None or _snippet_includes_surrounding_context(blob, span, context):
             clearable.add(signal.category)
+    # Send the high-priority supplemental passages ahead of general context.
+    segments.sort(key=lambda segment: segment['role'] != 'heuristic')
+    if truncated:
+        segments.extend(_recent_context(body, covered, remaining_tokens))
     return segments, clearable

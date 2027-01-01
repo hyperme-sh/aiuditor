@@ -97,3 +97,30 @@ Repeated triggers fully visible in the initial reviewer segments remain eligible
 In enabled mode, an unresolved blocking category denies the request even when the model returns a clear for incomplete context. Follow-up material references include demonstratives.
 
 Reviewer coverage uses the same normalized variants as detection, with supplemental excerpts anchored in the original normalized text.
+
+## Fallback reuse and monitoring
+
+Timeouts, unavailable responses and refusals share the same ten-minute reuse window as completed findings. On a cache hit, AIuditor reapplies the current policy and category-specific fallback to the request. No provider diagnostic text is persisted. A deterministic-only response follows the rules-only path and is never cached as a refusal. The configured deadline bounds the entire upstream await, including stalled response bodies.
+
+The service Prometheus listener exposes these series for each review class. Labels contain only service-defined metadata. No body, matched text, user, tenant, ticket, request identifier or provider diagnostic is a label.
+
+| Series | Meaning |
+| --- | --- |
+| `aiuditor_review_filter_total` | Evaluations by action, effective sensitivity and pack revision |
+| `aiuditor_review_matches_total` | Matched categories before reuse |
+| `aiuditor_review_filter_failures_total` | Filter errors and timeouts before maximum-sensitivity evaluation, also logged as `content_review_filter_failed` |
+| `aiuditor_review_upstream_total` | Calls by outcome, including timeout and refusal |
+| `aiuditor_review_model_calls_total` | Model attempts reported by ai-service, excluding cache hits |
+| `aiuditor_review_reuse_total` | Replayed decisions and fallbacks by stored status |
+| `aiuditor_review_rules_only_total` | Committed notices by outcome |
+| `aiuditor_review_upstream_seconds` | Reviewer latency histogram for shadow deadline sizing |
+
+For the share forwarded by the filter, divide the rate of escalations by the rate of all filter evaluations for the same review class, sensitivity and pack revision. Reuse and rules-only mode can reduce the number of actual model calls.
+
+```promql
+sum by (review_class, sensitivity, pack_revision) (rate(aiuditor_review_filter_total{action="escalate"}[5m]))
+/
+sum by (review_class, sensitivity, pack_revision) (rate(aiuditor_review_filter_total[5m]))
+```
+
+Concurrent waiters share a deterministic-only reason only during the active call. Each fallback produces its own notice, and a later request can seek a funded reviewer again. For long inputs the reviewer receives blocking trigger passages before advisory ones, with remaining space for recent user and tool context under the existing estimated token budget.
