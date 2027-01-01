@@ -96,6 +96,26 @@ def constraints(tenant_id, *, purpose, prompt_class):
     return actions
 
 
+def binding_constraints(tenant_id, *, purpose, prompt_class):
+    """Audit rule outcomes for deterministic-only callers (ignore flag exposure)."""
+
+    actions: set[str] = set()
+    for pack in load_packs(tenant_id):
+        for rule in pack.rules:
+            if rule.prompt_class != prompt_class or rule.purpose not in {None, purpose}:
+                continue
+            if rule.action == 'flag':
+                if pack.audience == 'public':
+                    if rule.binding_action is None:
+                        raise ValueError('Public flag rules require binding_action')
+                    actions.add(rule.binding_action)
+                elif rule.binding_action is not None:
+                    actions.add(rule.binding_action)
+            else:
+                actions.add(rule.action)
+    return actions
+
+
 def public_flags(tenant_id, *, purpose, prompt_class):
     return review_flag_rules(tenant_id, purpose=purpose, prompt_class=prompt_class)
 
