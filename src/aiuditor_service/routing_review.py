@@ -269,7 +269,7 @@ def require_reviewer(request):
     try:
         tenant = uuid.UUID(os.environ.get(f'{matched[0]}_TENANT_ID', ''))
     except ValueError:
-        raise HTTPException(503, 'Conductor tenant is unconfigured') from None
+        raise HTTPException(503, f'{matched[0]}_TENANT_ID is unconfigured') from None
     if request.headers.get('X-Tenant-ID') != str(tenant):
         raise HTTPException(403, 'Conductor tenant mismatch')
     request.state.tenant_id = tenant

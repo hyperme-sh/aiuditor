@@ -11,7 +11,6 @@ from datetime import UTC, datetime, timedelta
 
 from aiuditor_service.content_review.contracts import AiServiceReviewResponse, ReviewFinding, StoredContentReview
 
-REFUSAL_LIMIT = 1024
 OVERFLOW_KEY = hashlib.sha256(b'aiuditor:refusal-overflow:v1').hexdigest()
 DEFAULT_REUSE_WINDOW = timedelta(minutes=10)
 
@@ -125,19 +124,14 @@ class ContentReviewStore:
                 prompt_version='-', model_config_version='-',
             )
 
-        overflow = marker(OVERFLOW_KEY)
-        rows = [overflow] if keys is None or len(keys) > 64 else [marker(key) for key in sorted(keys)]
+        rows = [marker(OVERFLOW_KEY)] if keys is None or len(keys) > 64 else [marker(key) for key in sorted(keys)]
         if not rows:
             return
         if self.persist is not None:
-            self.persist.save_refusals(tenant_id, rows, overflow, REFUSAL_LIMIT)
+            self.persist.save_refusals(tenant_id, rows)
             return
         self.evict_expired(now=stamp)
         with self._thread_lock:
-            active = {key for (tenant, key), row in self._memory.items()
-                      if tenant == str(tenant_id) and row.policy_version == 'refusal'}
-            if len(active | {row.body_key for row in rows}) > REFUSAL_LIMIT:
-                rows = [overflow]
             self._memory.update({self._bucket_key(tenant_id, row.body_key): row for row in rows})
 
     def suppress_consults(self, tenant_id):

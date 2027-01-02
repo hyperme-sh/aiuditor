@@ -307,10 +307,8 @@ async def test_shadow_capacity_rechecked_after_preflight(case, monkeypatch):
 
 @pytest.mark.parametrize('oversized', [True, False])
 async def test_refusal_overflow_suppresses_only_this_tenants_consults(case, monkeypatch, oversized):
-    from aiuditor_service.content_review import store as storage
     from aiuditor_service.persist import MemoryPersistSession
 
-    monkeypatch.setattr(storage, 'REFUSAL_LIMIT', 4)
     persist = MemoryPersistSession()
     store = ContentReviewStore(persist=persist)
     tenant = case['tenant_id']
@@ -323,25 +321,25 @@ async def test_refusal_overflow_suppresses_only_this_tenants_consults(case, monk
         for n in range(8):
             env.request.body['messages'] = [dict(role='user', content=str(n))]
             await consult_context.remember_refusal(store, tenant, env)
-        assert len(persist._content_reviews) == 5
+        assert len(persist._content_reviews) == 8
     env.request.body['messages'] = [dict(role='user', content='new')]
     restarted = ContentReviewStore(persist=persist)
-    assert not await consult_context.shadow_allowed(restarted, tenant, env)
+    allowed = await consult_context.shadow_allowed(restarted, tenant, env)
+    assert allowed is (not oversized)
     assert await consult_context.shadow_allowed(restarted, uuid.uuid4(), env)
     env.request.body['messages'] = [dict(role='system', content='system only')]
-    assert not await consult_context.shadow_allowed(restarted, tenant, env)
+    allowed = await consult_context.shadow_allowed(restarted, tenant, env)
+    assert allowed is (not oversized)
 
 
-def test_stale_refusals_beyond_purge_limit_do_not_trigger_overflow(monkeypatch):
+def test_stale_refusals_do_not_trigger_overflow():
     from datetime import timedelta
-    from aiuditor_service.content_review import store as storage
     from aiuditor_service.persist import MemoryPersistSession
 
     tenant = uuid.uuid4()
     persist = MemoryPersistSession()
     expired = ContentReviewStore(persist=persist, reuse_window=timedelta(seconds=-1))
     expired.record_refusals(tenant, {str(index) for index in range(64)})
-    monkeypatch.setattr(storage, 'REFUSAL_LIMIT', 2)
     store = ContentReviewStore(persist=persist)
     store.record_refusals(tenant, {'recent'})
     assert store.refusal_keys(tenant, {'recent', 'other'}) == {'recent'}
