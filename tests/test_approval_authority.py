@@ -101,10 +101,6 @@ async def test_scoped_approver_does_not_query_foreign_user_roles(monkeypatch):
     async def check(req, tid, subject):
         calls.append((req, tid, subject))
 
-    async def foreign_sql(*args, **kwargs):
-        raise AssertionError("User roles are foreign SQL")
-
-    monkeypatch.setattr(routes, "get_active_tenant_role_member", foreign_sql)
     monkeypatch.setattr(approval_authority, "require_current_approval", check)
     await routes.approver(None, tenant, "verified-person", request)
     assert calls == [(request, tenant, "verified-person")]
@@ -146,7 +142,6 @@ async def test_plane_approval_checks_live_tenant_and_subject(monkeypatch, change
         pytest.fail("Plane mode fell back to another authority")
 
     monkeypatch.setattr(approval_authority, "require_current_approval", unexpected_authority)
-    monkeypatch.setattr(routes, "get_active_tenant_role_member", unexpected_authority)
 
     def reply(outbound):
         calls.append(outbound)
@@ -210,3 +205,14 @@ async def test_plane_authority_refuses_invalid_origins_before_sending_bearer(mon
     with pytest.raises(HTTPException) as refused:
         await require_plane_approval(request, uuid.uuid4(), "verified-person", origin)
     assert refused.value.status_code == 503
+
+
+@pytest.mark.asyncio
+async def test_missing_http_authority_cannot_use_local_role(monkeypatch):
+    from aiuditor_service.private_models import routes
+
+    monkeypatch.delenv('AIUDITOR_TENANCY_PLANE_URL', raising=False)
+    monkeypatch.delenv('USER_SCOPED_AUTHORITY_REQUIRED', raising=False)
+    with pytest.raises(HTTPException) as error:
+        await routes.approver(object(), uuid.uuid4(), 'person', object())
+    assert error.value.status_code == 503

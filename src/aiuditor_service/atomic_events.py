@@ -55,7 +55,7 @@ def _commit_memory(persist, before, after):
 async def sql_operation(persist):
     # Checkout can wait for another operation that is awaiting a peer. Blocking
     # the event loop here would prevent that peer call from releasing its slot.
-    engine = persist._session_factory.kw['bind']
+    engine = persist.owner_engine()
     pending = asyncio.get_running_loop().run_in_executor(_CHECKOUT_EXECUTOR, engine.connect)
     try:
         connection = await asyncio.shield(pending)

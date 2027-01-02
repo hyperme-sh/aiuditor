@@ -1,6 +1,6 @@
 """AIuditor persist session. A bounce must not lose grant rows.
 
-SQLAlchemy + Alembic + tenant_id + RLS live in controlplane-db (0025 + 0029).
+The owner migration bundle installs the isolated store and tenant RLS.
 Tests use MemoryPersistSession so they run without Postgres. Production hydrates
 from SQL when DATABASE_URL is a real server. Prompt bodies, signed tickets, and
 sibling TURN/oracle/payment rows stay off these tables.
@@ -14,7 +14,9 @@ import uuid
 from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from datetime import datetime
-from typing import Any, Protocol
+from typing import Any
+
+from aiuditor_service.data_plane import AiuditorStore, RequestStore
 
 from aiuditor_service.domain.models import (
     Admission,
@@ -278,48 +280,11 @@ def sql_row(table: str, payload: dict[str, Any]) -> dict[str, Any]:
     return {key: data[key] for key in allowed if key in data}
 
 
-class PersistSession(Protocol):
-    def accept_lab_report(self, report, now): ...
-
-    def consume_approval(self, tenant_id: uuid.UUID, approval_id: uuid.UUID, now: datetime) -> bool: ...
-
-    def hydrate(self, stores: Any) -> None: ...
-
-    def upsert(self, table: str, tenant_id: uuid.UUID, key: object, payload: dict[str, Any]) -> None: ...
-
-    def create_envelope(self, payload: dict[str, Any]) -> bool: ...
-
-    def candidate_scope(self): ...
-
-    def program_bootstrap_scope(self, tenant_id: uuid.UUID): ...
-
-    def checkout_contract_scope(self, tenant_id: uuid.UUID, lease_id: uuid.UUID, contract_id: uuid.UUID | None): ...
-
-    def delete(self, table: str, tenant_id: uuid.UUID, key: object) -> None: ...
-
-    def snapshot(self) -> dict[str, Any]: ...
-
-    def load_rows(self, table: str, tenant_id: uuid.UUID) -> dict[str, dict[str, Any]]: ...
-
-    def get_content_review(self, tenant_id: uuid.UUID, cache_key: str) -> dict[str, Any] | None:
-        """Return cached content review metadata for ``cache_key``, or ``None`` if missing."""
-        raise NotImplementedError
-
-    def upsert_content_review(
-        self,
-        tenant_id: uuid.UUID,
-        cache_key: str,
-        request_id: uuid.UUID,
-        expires_at: object,
-        record: dict[str, Any],
-    ) -> None:
-        """Store or replace cached content review metadata for ``cache_key``."""
-        raise NotImplementedError
-
-    def replace_parent_snapshot(self, tenant_id, parent_id, exported_at, snapshot_sha256, rows): ...
+# Compatibility for existing in-process callers.
+PersistSession = AiuditorStore
 
 
-class MemoryPersistSession:
+class MemoryPersistSession(RequestStore):
     """In-process row store. A new store on the same session reloads rows."""
 
     @property
@@ -583,16 +548,22 @@ def _sql_models():
 
 
 def _sql_hydrate_tenant_gucs(session) -> list[str]:
-    from controlplane_tenancy.tenant_registry import tenant_ids_sync
+    from sqlalchemy import text
 
-    # Every persisted owner row is tenant-bound. An empty GUC is not a global
-    # scope and cannot safely be cast by the frozen UUID RLS policies.
-    # Registry failures must abort hydration before replacing cached stores.
-    return list(dict.fromkeys(str(tenant_id) for tenant_id in tenant_ids_sync(session)))
+    # Enumerate only local partitions. This inventory grants no membership.
+    rows = session.execute(text("SELECT tenant_id FROM public.service_tenants ORDER BY tenant_id"))
+    return [str(value) for value in rows.scalars()]
 
 
-class SqlPersistSession:
+class SqlPersistSession(RequestStore):
     """Write-through SQLAlchemy persist. Sets RLS GUC per tenant on each write."""
+
+    def independent_transaction(self):
+        return self._session_factory.begin()
+
+    def owner_engine(self):
+        with self._session_factory() as session:
+            return session.get_bind()
 
     @contextmanager
     def write_session(self):
@@ -1052,7 +1023,7 @@ def resolve_persist(
     database_url: str | None = None,
     *,
     role: object | None = None,
-) -> PersistSession:
+) -> AiuditorStore:
     from aiuditor_service.package import witness_uses_memory_persist
     from aiuditor_service.role import AiuditorRole
 

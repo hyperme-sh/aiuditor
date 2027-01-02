@@ -23,7 +23,6 @@ from controlplane_legacy_auth_bridge import (
 )
 from controlplane_tenancy.db_session import get_db_session, get_session_maker
 from controlplane_tenancy.tenant_guc import set_current_tenant_id_guc
-from controlplane_tenancy.tenant_membership import get_active_tenant_role_member
 from fastapi import APIRouter, HTTPException, Request, Response
 from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
@@ -135,15 +134,7 @@ async def approver(session, tenant, subject, request=None):
 
         await require_current_approval(request, tenant, subject)
         return
-    for role in ("auditor", "admin"):
-        if (
-            await get_active_tenant_role_member(
-                session, tenant, keycloak_sub=subject, role=role
-            )
-            is not None
-        ):
-            return
-    raise HTTPException(403, "An active auditor or admin membership is required")
+    raise HTTPException(503, "Scoped approval authority is unavailable")
 
 
 async def admission(session, tenant, admission_id):

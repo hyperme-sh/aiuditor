@@ -1,6 +1,6 @@
 """Tenant-scoped grant stores with write-through persist.
 
-Tables + RLS live in controlplane-db 0025 (aiuditor_*). Tests keep
+The AIuditor migration bundle owns tables and RLS. Tests keep
 MemoryPersistSession. Production hydrates and puts through SqlPersistSession
 and fail-closes without a reachable DATABASE_URL.
 """
@@ -26,9 +26,9 @@ from aiuditor_service.domain.models import (
     CrawlCandidate,
     SuiteMember,
 )
+from aiuditor_service.data_plane import AiuditorStore
 from aiuditor_service.persist import (
     MemoryPersistSession,
-    PersistSession,
     dump_for_persist,
     row_from_payload,
 )
@@ -36,7 +36,7 @@ from aiuditor_service.persist import (
 
 def _reload(
     bucket: dict,
-    persist: PersistSession,
+    persist: AiuditorStore,
     table: str,
     tenant_id: uuid.UUID,
     *,
@@ -53,7 +53,7 @@ def _reload(
 
 
 def _write(
-    persist: PersistSession,
+    persist: AiuditorStore,
     table: str,
     row,
     *,
@@ -67,7 +67,7 @@ def _write(
 @dataclass
 class ConnectionStore:
     connections: dict[uuid.UUID, dict[uuid.UUID, Connection]] = field(default_factory=dict)
-    persist: PersistSession = field(default_factory=MemoryPersistSession)
+    persist: AiuditorStore = field(default_factory=MemoryPersistSession)
     _hydrating: bool = False
 
     def for_tenant(self, tenant_id: uuid.UUID) -> dict[uuid.UUID, Connection]:
@@ -111,7 +111,7 @@ class ConnectionStore:
 @dataclass
 class ApprovalStore:
     approvals: dict[uuid.UUID, dict[uuid.UUID, Approval]] = field(default_factory=dict)
-    persist: PersistSession = field(default_factory=MemoryPersistSession)
+    persist: AiuditorStore = field(default_factory=MemoryPersistSession)
     _hydrating: bool = False
 
     def for_tenant(self, tenant_id: uuid.UUID) -> dict[uuid.UUID, Approval]:
@@ -154,7 +154,7 @@ class PolicyStore:
     policies: dict[uuid.UUID, dict[uuid.UUID, ApprovalPolicy]] = field(
         default_factory=dict
     )
-    persist: PersistSession = field(default_factory=MemoryPersistSession)
+    persist: AiuditorStore = field(default_factory=MemoryPersistSession)
     _hydrating: bool = False
 
     def for_tenant(self, tenant_id: uuid.UUID) -> dict[uuid.UUID, ApprovalPolicy]:
@@ -204,7 +204,7 @@ class PolicyStore:
 @dataclass
 class ContractStore:
     contracts: dict[uuid.UUID, dict[uuid.UUID, Contract]] = field(default_factory=dict)
-    persist: PersistSession = field(default_factory=MemoryPersistSession)
+    persist: AiuditorStore = field(default_factory=MemoryPersistSession)
     _hydrating: bool = False
 
     def for_tenant(self, tenant_id: uuid.UUID) -> dict[uuid.UUID, Contract]:
@@ -237,7 +237,7 @@ class ViolationStore:
     violations: dict[uuid.UUID, dict[uuid.UUID, ContractViolation]] = field(
         default_factory=dict
     )
-    persist: PersistSession = field(default_factory=MemoryPersistSession)
+    persist: AiuditorStore = field(default_factory=MemoryPersistSession)
     _hydrating: bool = False
 
     def for_tenant(self, tenant_id: uuid.UUID) -> dict[uuid.UUID, ContractViolation]:
@@ -265,7 +265,7 @@ class CatalogStore:
     services: dict[uuid.UUID, dict[uuid.UUID, CatalogService]] = field(
         default_factory=dict
     )
-    persist: PersistSession = field(default_factory=MemoryPersistSession)
+    persist: AiuditorStore = field(default_factory=MemoryPersistSession)
     _hydrating: bool = False
 
     def for_tenant(self, tenant_id: uuid.UUID) -> dict[uuid.UUID, CatalogService]:
@@ -295,7 +295,7 @@ class EnvelopeStore:
     sustained_envelopes: dict[uuid.UUID, dict[uuid.UUID, ClassEnvelope]] = field(
         default_factory=dict
     )
-    persist: PersistSession = field(default_factory=MemoryPersistSession)
+    persist: AiuditorStore = field(default_factory=MemoryPersistSession)
     _hydrating: bool = False
 
     def for_tenant(
@@ -357,7 +357,7 @@ class EnvelopeStore:
 @dataclass
 class SuiteStore:
     members: dict[uuid.UUID, dict[uuid.UUID, SuiteMember]] = field(default_factory=dict)
-    persist: PersistSession = field(default_factory=MemoryPersistSession)
+    persist: AiuditorStore = field(default_factory=MemoryPersistSession)
     _hydrating: bool = False
 
     def for_tenant(self, tenant_id: uuid.UUID) -> dict[uuid.UUID, SuiteMember]:
@@ -404,7 +404,7 @@ class AdmissionStore:
     admissions: dict[uuid.UUID, dict[uuid.UUID, Admission]] = field(
         default_factory=dict
     )
-    persist: PersistSession = field(default_factory=MemoryPersistSession)
+    persist: AiuditorStore = field(default_factory=MemoryPersistSession)
     _hydrating: bool = False
 
     def for_tenant(self, tenant_id: uuid.UUID) -> dict[uuid.UUID, Admission]:
@@ -441,7 +441,7 @@ class CandidateStore:
     candidates: dict[uuid.UUID, dict[uuid.UUID, CrawlCandidate]] = field(
         default_factory=dict
     )
-    persist: PersistSession = field(default_factory=MemoryPersistSession)
+    persist: AiuditorStore = field(default_factory=MemoryPersistSession)
     _hydrating: bool = False
 
     def for_tenant(self, tenant_id: uuid.UUID) -> dict[uuid.UUID, CrawlCandidate]:
@@ -495,7 +495,7 @@ class CandidateStore:
 
 @dataclass
 class StoreBundle:
-    persist: PersistSession
+    persist: AiuditorStore
     connection_store: ConnectionStore
     approval_store: ApprovalStore
     policy_store: PolicyStore
@@ -508,7 +508,7 @@ class StoreBundle:
     candidate_store: CandidateStore
 
 
-def new_stores(persist: PersistSession | None = None) -> StoreBundle:
+def new_stores(persist: AiuditorStore | None = None) -> StoreBundle:
     session = persist or MemoryPersistSession()
     bundle = StoreBundle(
         persist=session,

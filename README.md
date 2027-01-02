@@ -81,14 +81,11 @@ functional acceptance checks. The GHCR TEST image is built separately from deplo
 
 Set `AIUDITOR_SCHEMA_STARTUP=verify` when a separate owner migration operation
 has installed the image revision or a newer AIuditor revision. This read-only
-check requires all tables used by the image in the public schema and an active
-configured marketplace tenant. Keep the immutable baseline unchanged and
-provision only this owner's chain and configured tenant reference metadata in
-its reserved namespace. User identity, organizations and authorization remain
-with the User HTTP authority.
-
+check requires the owner tables and version table in the public schema.
 Use a separate runtime login with business-table permissions and read access to
-the version table and tenant references. Verify mode refuses superuser, database,
+the version table. See the [data plane API](docs/data-plane-api.md) for store
+isolation and [approval authority](docs/current-approval-authority.md) for
+the required HTTP settings. Verify mode refuses superuser, database,
 schema and table ownership, schema creation, metadata writes (including column
 grants), reachable `SET ROLE`/inherited repair authority and ADMIN membership options and executable public security
 definer functions. Unknown startup modes fail closed. Existing `upgrade` mode
@@ -104,12 +101,10 @@ The native policy canary passes the policy UUID as the factory's operation
 identity. PR CI checks that input against the installed factory without a
 database. Scheduled PostgreSQL CI checks rollback, duplicate publication,
 conflicting facts, tenant isolation and delivery retry.
-The frozen baseline is unchanged. Provisioning also needs the configured tenant
-reference rows, whose write authority stays outside ordinary runtime. Verify
+Verify
 mode additionally refuses PostgreSQL server-file and server-program roles.
 
-PostgreSQL qualification builds only the packaged AIuditor chain and tenant
-references in fresh databases. Explicit local identity-directory conversion
+PostgreSQL qualification builds only the packaged AIuditor chain in fresh databases. Explicit local identity-directory conversion
 cases install their own temporary test tables; canonical provisioning does not
 create them or adopt the retired mixed migration registry. Lifecycle-safe identity-bridge
 credential handling stays on its separately pinned revision.
@@ -134,7 +129,7 @@ PostgreSQL/RLS deployment and consumer cutover acceptance remain tracked in #3/#
 ## Single-operator test-plane approval policy
 
 The default requires administrator-verified `account_type=human`, interactive
-AMR, a frontend tenant session and current tenant auditor/admin membership.
+AMR, a frontend tenant session and current owner approval authority.
 The test-plane owner may explicitly set
 `AIUDITOR_TEST_ALLOW_UNCLASSIFIED_APPROVERS=true` to accept an interactive
 approver whose signed session has no account classification. This is the
@@ -201,10 +196,9 @@ AIuditor-specific transaction advisory lock within a database.
 
 The image entrypoint runs `aiuditor_service.schema_startup` before serving
 requests. It upgrades only the installed `aiuditor` chain under that
-migration lock, then provisions marketplace tenancy through the tenancy owner.
-On an empty public schema, `upgrade` creates the tenant reference table,
-applies the packaged chain from base to head, and seeds the marketplace tenant
-in the same transaction. A nonempty schema without an AIuditor version table,
+migration lock. On an empty public schema, the historical chain uses an empty
+foreign key target until revision 0073 removes the references. The target
+is dropped before commit. No marketplace record is seeded. A nonempty schema without an AIuditor version table,
 or a version table without exactly one revision, stops startup. The entrypoint
 leaves other owners' migration histories untouched.
 
@@ -466,7 +460,7 @@ PostgreSQL database URL using the psycopg driver, `MARKETPLACE_TENANT_ID`,
 `AIUDITOR_ROLE` (operator or global), and `AIUDITOR_INTERNAL_TOKEN` or the
 control plane token registry. Startup reports invalid setting names together
 without logging their values. The image manages its own public schema and
-local tenant reference metadata. Machine credential state stays behind the
+local partition inventory. Machine credential state stays behind the
 AIuditor API. Plane receives no AIuditor database credentials.
 
 ### Managed TEST Halo programs

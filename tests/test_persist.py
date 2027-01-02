@@ -458,7 +458,7 @@ async def test_legacy_pool_mode_leaves_engine_defaults(monkeypatch, event_sink, 
 
     app = create_app(test_event_sink=event_sink, persist_session=MemoryPersistSession(),
                      host_lookup=host_lookup, plane_hop=plane_hop, provider_hop=provider_hop)
-    with patch("aiuditor_service.app.create_async_engine", side_effect=RuntimeError("stop at engine")) as engine:
+    with patch("aiuditor_service.data_plane.create_async_engine", side_effect=RuntimeError("stop at engine")) as engine:
         with pytest.raises(RuntimeError, match="stop at engine"):
             async with LifespanManager(app):
                 pass

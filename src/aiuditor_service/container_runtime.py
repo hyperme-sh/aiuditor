@@ -51,11 +51,7 @@ def grant_runtime_table(connection, table):
 
 
 def migrate():
-    from alembic import command
     from sqlalchemy import inspect, text
-    from sqlalchemy.schema import CreateTable
-    from controlplane_db.models import Tenant
-    from controlplane_tenancy.marketplace import ensure_marketplace_tenant
     from aiuditor_service import schema_startup
     import json
 
@@ -66,18 +62,15 @@ def migrate():
                 raise ValueError("Expected the AIuditor migration identity and database")
             schema_startup.lock_owner_migrations(connection)
             tables = set(inspect(connection).get_table_names(schema="public"))
-            if not tables:
-                connection.execute(CreateTable(Tenant.__table__, include_foreign_key_constraints=[]))
-            elif not {"tenants", "alembic_version_aiuditor"} <= tables:
+            if tables and "alembic_version_aiuditor" not in tables:
                 raise ValueError("Unrecognized AIuditor schema")
-            elif len(connection.execute(text("SELECT version_num FROM public.alembic_version_aiuditor")).all()) != 1:
+            if tables and len(connection.execute(text("SELECT version_num FROM public.alembic_version_aiuditor")).all()) != 1:
                 raise ValueError("Expected one previously installed AIuditor revision")
-            command.upgrade(schema_startup.owner_config(connection), "head")
-            ensure_marketplace_tenant(connection)
+            schema_startup.install_owner(connection, fresh=not tables)
             owner = json.loads((schema_startup.ROOT / "owner.json").read_text())
             for table in owner["tables"]:
                 grant_runtime_table(connection, table)
-            connection.exec_driver_sql("GRANT SELECT ON public.tenants, public.alembic_version_aiuditor TO aiuditor_runtime")
+            connection.exec_driver_sql("GRANT SELECT ON public.alembic_version_aiuditor TO aiuditor_runtime")
             connection.exec_driver_sql("GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO aiuditor_runtime")
     finally:
         engine.dispose()

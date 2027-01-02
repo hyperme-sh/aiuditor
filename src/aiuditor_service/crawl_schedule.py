@@ -147,8 +147,7 @@ class _SqlLease:
 
 
 def resolve_crawl_schedule(persist):
-    factory = getattr(persist, "_session_factory", None)
-    if factory is None:
+    owner_engine = getattr(persist, "owner_engine", None)
+    if owner_engine is None:
         return MemoryCrawlSchedule()
-    with factory() as session:
-        return SqlCrawlSchedule(session.get_bind())
+    return SqlCrawlSchedule(owner_engine())

@@ -28,3 +28,7 @@ without being assigned a substitute tenant admin/auditor role. Other-network,
 other-org and inactive isolation authority does not grant that scope. This mode
 is activated only with the coordinated canonical TEST generation; merging or
 publishing is not shared caller acceptance.
+
+Without scoped HTTP authority, human decisions return HTTP 503. Configure
+the authority before shifting traffic. AIuditor no longer looks up roles in
+local directory tables. The store's partition inventory conveys no authority.

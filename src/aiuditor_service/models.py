@@ -12,7 +12,6 @@ from sqlalchemy import (
     CheckConstraint,
     DateTime,
     Float,
-    ForeignKey,
     ForeignKeyConstraint,
     Index,
     Integer,
@@ -30,8 +29,6 @@ from sqlalchemy.orm import Mapped, mapped_column
 from controlplane_db.base import Base
 
 
-import controlplane_db.models as _platform_models  # noqa: F401; register FK targets
-
 class AiuditorConnection(Base):
     """AIuditor connection row. Hash only. Device secret stays on Hypermesh."""
 
@@ -45,7 +42,7 @@ class AiuditorConnection(Base):
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
     tenant_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False
+        UUID(as_uuid=True), nullable=False
     )
     kind: Mapped[str] = mapped_column(String(16), nullable=False)
     purpose: Mapped[str] = mapped_column(String(16), nullable=False)
@@ -66,7 +63,7 @@ class AiuditorApproval(Base):
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
     tenant_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False
+        UUID(as_uuid=True), nullable=False
     )
     lease_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
     connection_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
@@ -91,7 +88,7 @@ class AiuditorPolicy(Base):
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
     tenant_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False
+        UUID(as_uuid=True), nullable=False
     )
     purpose: Mapped[str] = mapped_column(String(32), nullable=False)
     prompt_class: Mapped[str | None] = mapped_column(String(64), nullable=True)
@@ -112,7 +109,7 @@ class AiuditorContract(Base):
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
     tenant_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False
+        UUID(as_uuid=True), nullable=False
     )
     parties: Mapped[list] = mapped_column(JSONB, nullable=False)
     meters: Mapped[list] = mapped_column(JSONB, nullable=False)
@@ -145,7 +142,7 @@ class AiuditorViolation(Base):
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
     tenant_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False
+        UUID(as_uuid=True), nullable=False
     )
     contract_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
     lease_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
@@ -163,7 +160,7 @@ class AiuditorCatalog(Base):
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
     tenant_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False
+        UUID(as_uuid=True), nullable=False
     )
     title: Mapped[str] = mapped_column(String(120), nullable=False)
     backend: Mapped[str] = mapped_column(String(32), nullable=False)
@@ -179,7 +176,7 @@ class EnvelopeFields(Base):
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
     tenant_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False
+        UUID(as_uuid=True), nullable=False
     )
     class_id: Mapped[str] = mapped_column(String(64), nullable=False)
     catalog_id: Mapped[str] = mapped_column(String(64), nullable=False)
@@ -227,7 +224,7 @@ class AiuditorEnvelopeReport(Base):
     """Immutable accepted evidence receipt; not a cross-owner job foreign key."""
     __tablename__ = "aiuditor_envelope_reports"
     __table_args__ = (CheckConstraint("origin IN ('path_b','qualification')", name="ck_lab_report_origin"),)
-    tenant_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("tenants.id", ondelete="CASCADE"), primary_key=True)
+    tenant_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
     origin: Mapped[str] = mapped_column(String(32), primary_key=True)
     job_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
     payload_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
@@ -253,7 +250,7 @@ class AiuditorSuiteMember(Base):
     revision: Mapped[int] = mapped_column(Integer, nullable=False, server_default='0')
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
     tenant_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False
+        UUID(as_uuid=True), nullable=False
     )
     class_id: Mapped[str] = mapped_column(String(64), nullable=False)
     catalog_id: Mapped[str] = mapped_column(String(64), nullable=False)
@@ -272,7 +269,7 @@ class AiuditorAdmission(Base):
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
     tenant_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False
+        UUID(as_uuid=True), nullable=False
     )
     file_hash: Mapped[str] = mapped_column(String(256), nullable=False)
     format: Mapped[str] = mapped_column(String(32), nullable=False)
@@ -314,7 +311,7 @@ class AiuditorCandidate(Base):
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
     tenant_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False
+        UUID(as_uuid=True), nullable=False
     )
     repo: Mapped[str] = mapped_column(String(256), nullable=False)
     revision: Mapped[str] = mapped_column(String(128), nullable=False)
@@ -336,7 +333,7 @@ class AiuditorMachineIdentity(Base):
     """Credential authority state, isolated for every attesting control plane."""
     __tablename__ = "aiuditor_machine_identities"
     authority_id: Mapped[str] = mapped_column(String(128), primary_key=True)
-    tenant_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("tenants.id", ondelete="CASCADE"), primary_key=True)
+    tenant_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
     control_plane_id: Mapped[str] = mapped_column(String(128), primary_key=True)
     device_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
     request_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
@@ -354,7 +351,7 @@ class AiuditorPrivateModelAdmission(Base):
     )
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
-    tenant_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False)
+    tenant_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
     owner_sub: Mapped[str] = mapped_column(String(512), nullable=False)
     target: Mapped[dict] = mapped_column(JSONB, nullable=False)
     target_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
@@ -372,7 +369,7 @@ class AiuditorCrawlState(Base):
     __tablename__ = "aiuditor_crawl_state"
     __table_args__ = (CheckConstraint("error_count >= 0", name="ck_aiuditor_crawl_errors"),)
     tenant_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("tenants.id", ondelete="CASCADE"), primary_key=True,
+        UUID(as_uuid=True), primary_key=True,
     )
     run_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
     started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
@@ -385,7 +382,7 @@ class AiuditorParentSnapshot(Base):
     """Durable provenance; never part of an exported grant or parent snapshot."""
     __tablename__ = 'aiuditor_parent_snapshots'
     tenant_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), ForeignKey('tenants.id', ondelete='CASCADE'), primary_key=True)
+        UUID(as_uuid=True), primary_key=True)
     parent_id: Mapped[str] = mapped_column(String(64), primary_key=True)
     exported_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     snapshot_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
@@ -395,7 +392,7 @@ class AiuditorParentSnapshot(Base):
 class AiuditorAccessPolicy(Base):
     """Current access rules; all mutations lock this organization row."""
     __tablename__ = 'aiuditor_access_policies'
-    tenant_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey('tenants.id', ondelete='CASCADE'), primary_key=True)
+    tenant_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
     organization_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
     state: Mapped[dict] = mapped_column(JSONB, nullable=False)
 
@@ -403,7 +400,7 @@ class AiuditorAccessPolicy(Base):
 class AiuditorAccessPolicyEvent(Base):
     """Append-only scoped changes, including inherited-rule tombstones."""
     __tablename__ = 'aiuditor_access_policy_events'
-    tenant_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey('tenants.id', ondelete='CASCADE'), primary_key=True)
+    tenant_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
     organization_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
     sequence: Mapped[int] = mapped_column(BigInteger, primary_key=True)
     change: Mapped[dict] = mapped_column(JSONB, nullable=False)
@@ -412,7 +409,7 @@ class AiuditorAccessPolicyEvent(Base):
 class AiuditorAccessDispatch(Base):
     """Consumed action IDs are retained independently of allow-cache expiry."""
     __tablename__ = 'aiuditor_access_dispatches'
-    tenant_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey('tenants.id', ondelete='CASCADE'), primary_key=True)
+    tenant_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
     request_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
     organization_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
     policy_revision: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
@@ -422,7 +419,7 @@ class AiuditorAccessDispatch(Base):
 class AiuditorAccessDream(Base):
     """Idempotent bounded permission review, without action payloads."""
     __tablename__ = 'aiuditor_access_dreams'
-    tenant_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey('tenants.id', ondelete='CASCADE'), primary_key=True)
+    tenant_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
     request_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
     binding_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
     result: Mapped[dict] = mapped_column(JSONB, nullable=False)
@@ -433,7 +430,7 @@ class AiuditorWorkspaceConnection(Base):
 
     __tablename__ = "aiuditor_workspace_connections"
     tenant_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("tenants.id", ondelete="CASCADE"), primary_key=True
+        UUID(as_uuid=True), primary_key=True
     )
     workspace_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
     connection_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
@@ -472,7 +469,7 @@ class AiuditorContentReview(Base):
 
     __tablename__ = "aiuditor_content_reviews"
     tenant_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("tenants.id", ondelete="CASCADE"), primary_key=True
+        UUID(as_uuid=True), primary_key=True
     )
     cache_key: Mapped[str] = mapped_column(String(64), primary_key=True)
     request_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
@@ -485,7 +482,7 @@ class AiuditorWorkspaceDecision(Base):
 
     __tablename__ = "aiuditor_workspace_decisions"
     tenant_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("tenants.id", ondelete="CASCADE"), primary_key=True
+        UUID(as_uuid=True), primary_key=True
     )
     request_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
     workspace_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
