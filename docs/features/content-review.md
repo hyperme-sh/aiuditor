@@ -194,3 +194,8 @@ reuse and permits earlier turns only with a verified user. The consult uses
 UUIDv5 of the lab request ID and "consult". Fixed consult_summary text is replayed
 only for customer calls. An incomplete consult preserves the lab ruling and adds
 consult_failed unless blocked. Existing rules-only policy remains until #190.
+
+Refusal screening accepts at most 32 messages and 32 KiB of serialized messages.
+Larger inputs skip shadow and third-party review. Heuristics still see the full body.
+The bounded preflight uses one tenant-scoped lookup and skips shadow if it takes
+more than 100 ms. A consult checks again before sending.

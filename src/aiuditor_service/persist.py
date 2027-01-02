@@ -344,6 +344,14 @@ class MemoryPersistSession:
         self.rows: dict[str, dict[str, dict[str, Any]]] = rows or {table: {} for table in TABLES}
         self._content_reviews: dict[tuple[str, str], dict[str, Any]] = {}
 
+    def active_content_keys(self, tenant_id: uuid.UUID, keys: set[str]) -> set[str]:
+        from datetime import UTC, datetime
+
+        now = datetime.now(UTC)
+        with self._parent_lock:
+            return {key for key in keys if (row := self._content_reviews.get((str(tenant_id), key)))
+                    and row['expires_at'] > now}
+
     def get_content_review(self, tenant_id: uuid.UUID, cache_key: str) -> dict[str, Any] | None:
         from datetime import UTC, datetime
 
@@ -882,6 +890,24 @@ class SqlPersistSession:
         record['upstream_request_id'] = row.request_id
         record['expires_at'] = expires
         return record
+
+    def active_content_keys(self, tenant_id: uuid.UUID, keys: set[str]) -> set[str]:
+        """Read bounded refusal markers together, without loading any review records."""
+        from datetime import UTC, datetime
+        from sqlalchemy import select, text
+        from aiuditor_service.models import AiuditorContentReview as Review
+
+        try:
+            with self._session_factory() as session:
+                session.execute(text("SELECT set_config('app.current_tenant_id', :tid, true)"),
+                                {"tid": str(tenant_id)})
+                query = select(Review.cache_key).where(
+                    Review.tenant_id == tenant_id, Review.cache_key.in_(keys),
+                    Review.expires_at > datetime.now(UTC),
+                )
+                return set(session.scalars(query))
+        except Exception as exc:
+            raise PersistUnavailable(PERSIST_UNAVAILABLE) from exc
 
     def get_content_review(self, tenant_id: uuid.UUID, cache_key: str) -> dict[str, Any] | None:
         try:

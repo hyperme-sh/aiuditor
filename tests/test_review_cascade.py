@@ -236,3 +236,25 @@ async def test_refused_content_never_reaches_consult_in_later_body(case):
                                     'postgres://user:example@db/data', '-----BEGIN PRIVATE KEY-----example'])
 def test_secret_detection(sample):
     assert privacy.secrets(sample)
+
+
+async def test_shadow_refusal_lookup_has_fixed_budget(case):
+    from unittest.mock import Mock
+
+    env = case['envelope']
+    tenant = case['tenant_id']
+    store = case['state'].store
+    store.persist = Mock()
+    lookup = store.persist.active_content_keys
+    lookup.return_value = set()
+    for messages in ([dict(role='user', content='item')] * 2000,
+                     [dict(role='user', content='☺' * 12000)]):
+        env.request.body['messages'] = messages
+        assert not await consult_context.shadow_allowed(store, tenant, env)
+    lookup.assert_not_called()
+    env.request.body['messages'] = [dict(role='user', content=str(n)) for n in range(32)]
+    assert await consult_context.shadow_allowed(store, tenant, env)
+    lookup.assert_called_once()
+    assert len(lookup.call_args.args[1]) == 32
+    lookup.side_effect = RuntimeError
+    assert not await consult_context.shadow_allowed(store, tenant, env)

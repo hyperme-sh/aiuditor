@@ -1,4 +1,5 @@
 """Select eligible text from this envelope only. Never use heuristic excerpts."""
+import asyncio
 import hashlib
 import json
 import uuid
@@ -13,7 +14,17 @@ def size(payload):
 
 def _messages(envelope):
     messages = envelope.request.body.get('messages')
-    return messages if isinstance(messages, list) else []
+    if not isinstance(messages, list) or len(messages) > 32:
+        return []
+    # Stream the size check before concatenating parts or hashing text.
+    remaining = 32_768
+    for chunk in json.JSONEncoder(ensure_ascii=False).iterencode(messages):
+        if len(chunk) > remaining:
+            return []
+        remaining -= len(chunk.encode())
+        if remaining < 0:
+            return []
+    return messages
 
 
 def _plain(message):
@@ -49,9 +60,21 @@ def remember_refusal(store, tenant, envelope):
             )
 
 
-def was_refused(store, tenant, envelope):
-    return any(store.read(tenant, _key(tenant, text))
-               for message in _messages(envelope) if (text := _plain(message)))
+def _refused(store, tenant, messages):
+    keys = {_key(tenant, text) for message in messages if (text := _plain(message))}
+    return store.refusal_keys(tenant, keys)
+
+
+async def shadow_allowed(store, tenant, envelope):
+    messages = _messages(envelope)
+    if not messages:
+        return False
+    try:
+        async with asyncio.timeout(0.1):
+            return not await asyncio.to_thread(_refused, store, tenant, messages)
+    except Exception:
+        # Unavailable refusal history must never change the deciding verdict.
+        return False
 
 
 def eligible(envelope, subject, store):
@@ -62,6 +85,7 @@ def eligible(envelope, subject, store):
                    if isinstance(m, dict) and m.get('role') == 'user'), default=-1)
     if current < 0:
         return []
+    denied = _refused(store, subject.tenant_id, messages)
     history = subject.user_id and (envelope.conversation_id or '').strip()
     turns = []
     allowed = False
@@ -71,7 +95,7 @@ def eligible(envelope, subject, store):
             continue
         text = _plain(message)
         if (not text or set(message) != {'role', 'content'}
-                or store.read(subject.tenant_id, _key(subject.tenant_id, text))):
+                or _key(subject.tenant_id, text) in denied):
             allowed = False
             continue
         if message['role'] == 'user':
@@ -81,7 +105,7 @@ def eligible(envelope, subject, store):
             turns[-1].append({'role': message['role'], 'text': text})
     if not turns or not _plain(messages[current]) or set(messages[current]) != {'role', 'content'}:
         return []
-    if store.read(subject.tenant_id, _key(subject.tenant_id, _plain(messages[current]))):
+    if _key(subject.tenant_id, _plain(messages[current])) in denied:
         return []
     selected = []
     budget = 8000
@@ -95,7 +119,7 @@ def eligible(envelope, subject, store):
 
 
 async def package(envelope, subject, store, result):
-    segments = eligible(envelope, subject, store)
+    segments = await asyncio.to_thread(eligible, envelope, subject, store)
     if not segments:
         return None
     clean = await redact(segments)

@@ -355,11 +355,6 @@ def _shadow_completed(state, task):
         logger.warning('Shadow review unavailable')
 
 
-async def _shadow(state, **args):
-    if not consult_context.was_refused(state.store, args['tenant_id'], args['envelope']):
-        await _apply(state, mode=ContentReviewMode.SHADOW, use_cascade=True, **args)
-
-
 async def apply_content_review(
     state: ContentReviewState, *, tenant_id, envelope, verdict, policy_id, rule_flags,
     user_id=None, mode=None,
@@ -384,9 +379,10 @@ async def apply_content_review(
     result = (_customer_verdict(verdict, enabled=False), None)
     if mode == ContentReviewMode.ENABLED:
         result = await _apply(state, mode=mode, use_cascade=False, **args)
-    if len(state.background) < 32 and result[0].action != 'deny':
+    if (len(state.background) < 32 and result[0].action != 'deny'
+            and await consult_context.shadow_allowed(state.store, tenant_id, envelope)):
         task = asyncio.create_task(
-            _shadow(state, **args),
+            _apply(state, mode=ContentReviewMode.SHADOW, use_cascade=True, **args),
             context=contextvars.Context(),
         )
         state.background.add(task)

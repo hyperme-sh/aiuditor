@@ -743,7 +743,7 @@ async def test_reviewer_clear_ignored_without_trigger_context(monkeypatch):
         usage=ReviewUsage(input_tokens=1, output_tokens=1, cost_usd=Decimal('0')),
     )
 
-    def _no_context_review_input(triggered, body, *, pack, full_text):
+    def _no_context_review_input(triggered, body, *, pack, full_text, use_cascade=False):
         return (
             {'triggered': [signal.model_dump() for signal in triggered], 'segments': []},
             set(),
@@ -786,7 +786,7 @@ async def test_cached_replay_honors_reviewer_clearability(monkeypatch):
 
     from aiuditor_service.content_review.text import review_input_segments
 
-    def _never_clearable(triggered, body, *, pack, full_text):
+    def _never_clearable(triggered, body, *, pack, full_text, use_cascade=False):
         segments, _ = review_input_segments(
             body,
             triggered=triggered,

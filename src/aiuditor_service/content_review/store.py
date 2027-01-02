@@ -112,6 +112,15 @@ class ContentReviewStore:
             for key in expired:
                 self._memory.pop(key, None)
 
+    def refusal_keys(self, tenant_id: uuid.UUID, keys: set[str]) -> set[str]:
+        now = datetime.now(UTC)
+        with self._thread_lock:
+            found = {key for key in keys if (row := self._memory.get(self._bucket_key(tenant_id, key)))
+                     and not self._expired(row, now)}
+        if self.persist is not None and keys - found:
+            found.update(self.persist.active_content_keys(tenant_id, keys - found))
+        return found
+
     def read(self, tenant_id: uuid.UUID, body_key: str, *, now: datetime | None = None) -> StoredContentReview | None:
         stamp = now or datetime.now(UTC)
         self.evict_expired(now=stamp)
