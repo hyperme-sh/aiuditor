@@ -9,7 +9,7 @@ import uuid
 
 import pytest
 from starlette.requests import Request
-from aiuditor_service import atomic_events as atomic
+from aiuditor_service import atomic_events as atomic, routing_review
 from aiuditor_service.persist import MemoryPersistSession, SqlPersistSession, _SCOPE
 from aiuditor_service.store import new_stores
 from aiuditor_service.interfaces.api import routes
@@ -33,9 +33,10 @@ def owner():
     return persist,request
 
 
-@pytest.mark.parametrize('producer',sorted(PRODUCERS))
+@pytest.mark.parametrize('producer',sorted(PRODUCERS | {'_publish_rules_only'}))
 def test_each_producer_uses_an_owner_operation(producer):
-    source=Path(routes.__file__).read_text();tree=ast.parse(source)
+    module = routing_review if producer == '_publish_rules_only' else routes
+    source=Path(module.__file__).read_text();tree=ast.parse(source)
     function=next(n for n in tree.body if isinstance(n,ast.AsyncFunctionDef) and n.name==producer)
     calls=[n for n in ast.walk(function) if isinstance(n,ast.Call) and isinstance(n.func,ast.Name)
            and n.func.id in ('publish_owned_event','publish_contract')]
@@ -58,7 +59,7 @@ def test_production_has_no_detached_or_shared_publisher():
             if isinstance(node,ast.AsyncFunctionDef) and any(isinstance(n,ast.Call) and isinstance(n.func,ast.Name)
                 and n.func.id in ('publish_owned_event','publish_contract') for n in ast.walk(node)):
                 found.add(node.name)
-    assert found==PRODUCERS|{'publish_contract','publish_allocation','review_async'}
+    assert found==PRODUCERS|{'publish_contract','publish_allocation','_publish_rules_only'}
 
 
 @pytest.mark.parametrize('outcome',['commit','rollback','insert_failure','retry'])
