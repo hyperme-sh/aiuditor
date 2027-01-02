@@ -240,3 +240,35 @@ async def test_local_rules_only_commits_flagged_outcome(monkeypatch, reason, tex
     assert event['payload']['outcome'] == 'allow_flagged'
     assert event['payload']['triggered_categories'] == [category]
     assert event['payload']['reason'] == reason
+
+
+@pytest.mark.parametrize('failure', ['timeout', 'invalid', 'refused', 'filter'])
+async def test_incomplete_review_commits_rules_only_notice(monkeypatch, failure):
+    from aiuditor_service.content_review import pipeline
+
+    request, store, tenant, caller = setup_review(monkeypatch, {'status': 'refused'})
+    monkeypatch.setenv('AIUDITOR_REVIEW_CASCADE_MODE', 'enabled')
+    calls = []
+
+    async def incomplete(request_id, reviewer_role, **kwargs):
+        calls.append(reviewer_role)
+        if failure == 'timeout':
+            raise TimeoutError
+        if failure == 'invalid':
+            return AiServiceReviewResponse(request_id=request_id, status='decided',
+                                           result={'findings': []})
+        return AiServiceReviewResponse(request_id=request_id, status='refused')
+
+    if failure == 'filter':
+        def fail_filter(*args):
+            raise RuntimeError
+        monkeypatch.setattr(pipeline, 'filter_text', fail_filter)
+    monkeypatch.setattr(caller, 'review', incomplete)
+    text = 'ordinary fixture' if failure == 'filter' else 'fixture self harm intent text'
+    verdict = await review_async(request, store, tenant, request_for(text))
+    assert verdict.action == 'allow'
+    assert calls == ([] if failure == 'filter' else ['lab'])
+    event, = request.app.state.aiuditor_persist.rows['service_outbox'][str(tenant)].values()
+    assert event['event_type'] == 'aiuditor.review.rules_only.v1'
+    assert event['payload']['outcome'] == 'allow_flagged'
+    assert event['payload']['triggered_categories'] == ([] if failure == 'filter' else ['self_harm'])
