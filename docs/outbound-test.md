@@ -59,6 +59,7 @@ queue row delivered.
 PR CI covers configuration, authorization, projections and transport selection.
 Scheduled PostgreSQL CI runs `integration/test_outbound_postgres.py`
 against a loopback peer on a shared ephemeral UDP/TCP port with a disposable
-CA. It exercises the internal relay, QUIC, loss of UDP, a lost reply after
+CA. Both listeners use the same named certificate with a noncritical IP
+subject alternative name for 127.0.0.1. It exercises the internal relay, QUIC, loss of UDP, a lost reply after
 commit, reconnect and revoked enrollment. The test peer is the only listener.
 This verifies a prototype in isolation and does not establish live reachability.

@@ -2,6 +2,7 @@
 
 import asyncio
 from datetime import UTC, datetime, timedelta
+from ipaddress import ip_address
 import secrets
 import ssl
 from uuid import uuid4
@@ -12,6 +13,9 @@ from aioquic.h3.events import DataReceived, HeadersReceived
 from aioquic.quic.configuration import QuicConfiguration
 from controlplane_events.envelope import ControlPlaneEventEnvelope
 from controlplane_events.outbox import enqueue, relay_batch
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec
 import httpx
 import pytest
 from sqlalchemy import create_engine, text
@@ -145,6 +149,35 @@ def seed(engine, tenant, kind):
         enqueue(db, envelope, event_id=uuid4())
 
 
+def peer_certificate(tmp_path):
+    """Use a named leaf with a noncritical IP SAN for both TLS stacks."""
+    ca = trustme.CA()
+    issuer = x509.load_pem_x509_certificate(ca.cert_pem.bytes())
+    signer = serialization.load_pem_private_key(ca.private_key_pem.bytes(), password=None)
+    private = ec.generate_private_key(ec.SECP256R1())
+    now = datetime.now(UTC)
+    leaf = (
+        x509.CertificateBuilder()
+        .subject_name(x509.Name([x509.NameAttribute(x509.NameOID.COMMON_NAME, "TEST loopback")]))
+        .issuer_name(issuer.subject)
+        .public_key(private.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - timedelta(minutes=1))
+        .not_valid_after(now + timedelta(hours=1))
+        .add_extension(x509.SubjectAlternativeName([x509.IPAddress(ip_address(HOST))]), critical=False)
+        .add_extension(x509.AuthorityKeyIdentifier.from_issuer_public_key(issuer.public_key()), critical=False)
+        .add_extension(x509.ExtendedKeyUsage([x509.ExtendedKeyUsageOID.SERVER_AUTH]), critical=False)
+        .sign(signer, hashes.SHA256())
+    )
+    root, cert, key = (tmp_path / name for name in ("root.pem", "cert.pem", "key.pem"))
+    root.write_bytes(ca.cert_pem.bytes())
+    cert.write_bytes(leaf.public_bytes(serialization.Encoding.PEM))
+    key.touch(mode=0o600, exist_ok=False)
+    key.write_bytes(private.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                                          serialization.NoEncryption()))
+    return str(root), str(cert), str(key)
+
+
 @pytest.mark.asyncio
 async def test_outbound_reconnect_and_revocation(owner, monkeypatch, tmp_path):
     grant = Enrollment(host=HOST, tenant=uuid4(), instance=uuid4(), token=secrets.token_urlsafe(),
@@ -153,14 +186,9 @@ async def test_outbound_reconnect_and_revocation(owner, monkeypatch, tmp_path):
         db.execute(text("INSERT INTO public.tenants(id,name,is_active) VALUES(:id,:name,true)"),
                    {"id": grant.tenant, "name": str(grant.tenant)})
     peer = Peer(owner, grant)
-    ca = trustme.CA()
-    certificate = ca.issue_cert(HOST)
-    root, cert, key = (str(tmp_path / name) for name in ("root.pem", "cert.pem", "key.pem"))
-    ca.cert_pem.write_to_path(root)
-    certificate.cert_chain_pems[0].write_to_path(cert)
-    certificate.private_key_pem.write_to_path(key)
+    root, cert, key = peer_certificate(tmp_path)
     tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-    certificate.configure_cert(tls)
+    tls.load_cert_chain(cert, key)
     config = QuicConfiguration(is_client=False, alpn_protocols=H3_ALPN)
     config.load_cert_chain(cert, key)
 
