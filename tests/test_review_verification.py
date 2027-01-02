@@ -257,6 +257,7 @@ async def test_status_pilot_uses_one_deadline_and_no_static_fallback(monkeypatch
     assert await v.read_status(None, person, False) is None
     assert sent == ['POST']
 
+
 @pytest.mark.parametrize('reason', ['review_funding_exhausted', 'no_qualifying_model'])
 @pytest.mark.parametrize('text,category', [(BLOCK, 'malware_intrusion'),
                                           ('fixture self harm intent text', 'self_harm')])
