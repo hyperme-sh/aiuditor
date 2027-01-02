@@ -146,7 +146,7 @@ async def test_shadow_separate_class_and_budget(case, monkeypatch):
     assert not verdict.flags
 
 
-def test_verified_history_and_exclusions(case):
+async def test_verified_history_and_exclusions(case):
     env = case['envelope']
     subject = ReviewSubject(tenant_id=case['tenant_id'], user_id=case['user_id'])
     store = case['state'].store
@@ -159,7 +159,7 @@ def test_verified_history_and_exclusions(case):
     assert len(consult_context.eligible(env, subject, store)) == 3
     old = envelope()
     old.request.body = {'messages': messages[:2]}
-    consult_context.remember_refusal(store, subject.tenant_id, old)
+    await consult_context.remember_refusal(store, subject.tenant_id, old)
     messages[2:2] = [dict(role=role, content='excluded') for role in ('tool', 'developer', 'system', 'unknown')]
     messages[2:2] = [dict(role='user', content='excluded', local_only=True),
                      dict(role='assistant', content='excluded', refusal='policy'),
@@ -258,3 +258,48 @@ async def test_shadow_refusal_lookup_has_fixed_budget(case):
     assert len(lookup.call_args.args[1]) == 32
     lookup.side_effect = RuntimeError
     assert not await consult_context.shadow_allowed(store, tenant, env)
+
+
+async def test_consult_cannot_clear_omitted_history(case):
+    state = case['state']
+    case['envelope'].request.body['messages'] = [
+        dict(role='user', content='fixture export all user emails'),
+        dict(role='user', content='continue'),
+    ]
+    state.caller.lab = ruling('flag', category='personal_data_export')
+    state.caller.consult = ruling('clear', category='personal_data_export')
+    verdict, _ = await apply_content_review(**case)
+    assert verdict.consult_summary.result == 'flag'
+    assert 'personal_data_export' in {flag.category for flag in verdict.flags}
+    assert state.caller.calls[-1]['review_input']['segments'] == [{'role': 'user', 'text': 'continue'}]
+
+
+async def test_oversized_refusal_survives_restart_in_one_batch(case, monkeypatch):
+    from unittest.mock import Mock
+    from aiuditor_service.persist import MemoryPersistSession
+
+    persist = MemoryPersistSession()
+    save = Mock(wraps=persist.save_refusals)
+    monkeypatch.setattr(persist, 'save_refusals', save)
+    env = case['envelope']
+    tenant = case['tenant_id']
+    messages = [dict(role='user', content=f'turn {n}') for n in range(64)]
+    env.request.body['messages'] = messages
+    await consult_context.remember_refusal(ContentReviewStore(persist=persist), tenant, env)
+    save.assert_called_once()
+    env.request.body['messages'] = messages[-1:]
+    assert not await consult_context.shadow_allowed(ContentReviewStore(persist=persist), tenant, env)
+    assert await consult_context.shadow_allowed(ContentReviewStore(persist=persist), uuid.uuid4(), env)
+
+
+async def test_shadow_capacity_rechecked_after_preflight(case, monkeypatch):
+    state = case['state']
+    monkeypatch.setenv('AIUDITOR_REVIEW_CASCADE_MODE', 'shadow')
+
+    async def fill(*args):
+        state.background.update(range(32))
+        return True
+
+    monkeypatch.setattr(consult_context, 'shadow_allowed', fill)
+    await apply_content_review(**case)
+    assert len(state.background) == 32

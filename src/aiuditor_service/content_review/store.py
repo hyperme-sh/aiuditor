@@ -112,6 +112,23 @@ class ContentReviewStore:
             for key in expired:
                 self._memory.pop(key, None)
 
+    def record_refusals(self, tenant_id, keys):
+        stamp = datetime.now(UTC)
+        rows = []
+        for key in sorted(keys):
+            request_id = uuid.uuid4()
+            rows.append(StoredContentReview(
+                request_id=request_id, upstream_request_id=request_id, body_key=key, status='refused',
+                expires_at=stamp + self.reuse_window, policy_version='refusal', heuristic_version='-',
+                prompt_version='-', model_config_version='-',
+            ))
+        if rows:
+            self.evict_expired(now=stamp)
+            with self._thread_lock:
+                self._memory.update({self._bucket_key(tenant_id, row.body_key): row for row in rows})
+            if self.persist is not None:
+                self.persist.save_refusals(tenant_id, rows)
+
     def refusal_keys(self, tenant_id: uuid.UUID, keys: set[str]) -> set[str]:
         now = datetime.now(UTC)
         with self._thread_lock:

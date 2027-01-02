@@ -45,8 +45,8 @@ def validated(result, required, allowed, *, lab):
     return findings
 
 
-def combined(lab, consult):
-    return {key: max(value, consult[key], key=ORDER.get) if key in BLOCKING else consult[key]
+def combined(lab, consult, complete):
+    return {key: max(value, consult[key], key=ORDER.get) if key in BLOCKING or not complete else consult[key]
             for key, value in lab.items()}
 
 
@@ -80,7 +80,7 @@ async def run(call, state, envelope, review_input, deadline, request_id, subject
     if lab.request_id != request_id:
         return unavailable, None, False
     if lab.status == 'refused':
-        consult_context.remember_refusal(state.store, subject.tenant_id, envelope)
+        await consult_context.remember_refusal(state.store, subject.tenant_id, envelope)
     if lab.status != 'decided' or lab.result is None:
         return lab, None, False
     required = {item['category'] for item in review_input['triggered']}
@@ -94,7 +94,7 @@ async def run(call, state, envelope, review_input, deadline, request_id, subject
     failed_flag = 'block' not in findings.values()
     try:
         async with asyncio.timeout((deadline - datetime.now(UTC)).total_seconds()):
-            payload = await consult_context.package(envelope, subject, state.store, lab.result)
+            payload, complete = await consult_context.package(envelope, subject, state.store, lab.result)
             if not payload or datetime.now(UTC) >= deadline:
                 return direct, None, failed_flag
             consult_id = uuid.uuid5(request_id, 'consult')
@@ -104,11 +104,11 @@ async def run(call, state, envelope, review_input, deadline, request_id, subject
                 review_input=payload, deadline_at=deadline, **kwargs,
             )
             if reply.status == 'refused':
-                consult_context.remember_refusal(state.store, subject.tenant_id, envelope)
+                await consult_context.remember_refusal(state.store, subject.tenant_id, envelope)
             if reply.request_id == consult_id and reply.status == 'decided' and datetime.now(UTC) < deadline:
                 answers = validated(reply.result, set(findings), set(findings), lab=False)
                 if answers:
-                    final = combined(findings, answers)
+                    final = combined(findings, answers, complete)
                     return decided(lab, final), summary(final), False
     except Exception:
         # Detector and provider exceptions may contain original text.

@@ -2,9 +2,8 @@
 import asyncio
 import hashlib
 import json
-import uuid
 
-from .contracts import AiServiceReviewResponse
+from .text import extract_text
 from .privacy import redact
 
 
@@ -46,18 +45,17 @@ def _key(tenant, text):
     return hashlib.sha256(f'refused:{tenant}:{text}'.encode()).hexdigest()
 
 
-def remember_refusal(store, tenant, envelope):
-    # Only opaque denial markers, with the same TTL as review reuse. Never
-    # partition by caller-supplied conversation ID, lease or message role.
-    for message in _messages(envelope):
-        text = _plain(message)
-        if text:
-            request_id = uuid.uuid4()
-            store.store_model_response(
-                tenant_id=tenant, body_key=_key(tenant, text), upstream_request_id=request_id,
-                response=AiServiceReviewResponse(request_id=request_id, status='refused'),
-                policy_version='refusal', heuristic_version='-', prompt_version='-', model_config_version='-',
-            )
+def _record(store, tenant, envelope):
+    # Outbound caps must not discard refused turns that can reappear in a smaller body.
+    messages = envelope.request.body.get('messages')
+    if isinstance(messages, list):
+        keys = {_key(tenant, text) for message in messages
+                if (text := _plain(message)) and len(text) <= 8000}
+        store.record_refusals(tenant, keys)
+
+
+async def remember_refusal(store, tenant, envelope):
+    await asyncio.to_thread(_record, store, tenant, envelope)
 
 
 def _refused(store, tenant, messages):
@@ -121,7 +119,7 @@ def eligible(envelope, subject, store):
 async def package(envelope, subject, store, result):
     segments = await asyncio.to_thread(eligible, envelope, subject, store)
     if not segments:
-        return None
+        return None, False
     clean = await redact(segments)
     # Never forward provider-supplied codes as arbitrary text.
     lab = result.model_dump(exclude_none=True)
@@ -137,4 +135,10 @@ async def package(envelope, subject, store, result):
         clean.pop(0)
         while clean and clean[0]['role'] != 'user':
             clean.pop(0)
-    return payload if clean else None
+    # The lab can see tool, system and earlier text that the consult must not
+    # receive. Without per-ruling provenance, require full source coverage
+    # before allowing a third party to remove any existing flag.
+    included = [{'role': item['role'], 'content': item['text']} for item in segments]
+    complete = (len(clean) == len(segments)
+                and extract_text({'messages': included}) == extract_text(envelope.request.body))
+    return (payload if clean else None), complete

@@ -366,7 +366,7 @@ async def apply_content_review(
     if mode == ContentReviewMode.OFF:
         return _customer_verdict(verdict, enabled=False), None
     if rollout != ContentReviewMode.OFF and envelope.event == 'upstream_refusal':
-        consult_context.remember_refusal(state.store, tenant_id, envelope)
+        await consult_context.remember_refusal(state.store, tenant_id, envelope)
         # Still run deterministic screening. A refusal can never trigger a new model call.
         state = ContentReviewState(None, state.store, state.pack)
         return await _apply(state, mode=mode, use_cascade=True, **args)
@@ -380,7 +380,8 @@ async def apply_content_review(
     if mode == ContentReviewMode.ENABLED:
         result = await _apply(state, mode=mode, use_cascade=False, **args)
     if (len(state.background) < 32 and result[0].action != 'deny'
-            and await consult_context.shadow_allowed(state.store, tenant_id, envelope)):
+            and await consult_context.shadow_allowed(state.store, tenant_id, envelope)
+            and len(state.background) < 32):
         task = asyncio.create_task(
             _apply(state, mode=ContentReviewMode.SHADOW, use_cascade=True, **args),
             context=contextvars.Context(),
@@ -562,7 +563,7 @@ async def _apply(
 
     if (not use_cascade and cascade_mode() == ContentReviewMode.SHADOW
             and ai_response is not None and ai_response.status == 'refused'):
-        consult_context.remember_refusal(state.store, tenant_id, envelope)
+        await consult_context.remember_refusal(state.store, tenant_id, envelope)
     if fallback_reason is not None:
         rules_verdict, rules_outcome = _rules_only_verdict(
             heuristic=heuristic,

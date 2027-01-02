@@ -344,6 +344,12 @@ class MemoryPersistSession:
         self.rows: dict[str, dict[str, dict[str, Any]]] = rows or {table: {} for table in TABLES}
         self._content_reviews: dict[tuple[str, str], dict[str, Any]] = {}
 
+    def save_refusals(self, tenant_id, rows):
+        self.purge_expired_content_reviews(tenant_id)
+        with self._parent_lock:
+            for row in rows:
+                self._content_reviews[(str(tenant_id), row.body_key)] = row.model_dump()
+
     def active_content_keys(self, tenant_id: uuid.UUID, keys: set[str]) -> set[str]:
         from datetime import UTC, datetime
 
@@ -890,6 +896,32 @@ class SqlPersistSession:
         record['upstream_request_id'] = row.request_id
         record['expires_at'] = expires
         return record
+
+    def save_refusals(self, tenant_id, rows):
+        """One independent transaction on the worker thread, including expiry cleanup."""
+        from sqlalchemy import text
+        from sqlalchemy.dialects.postgresql import insert
+        from aiuditor_service.models import AiuditorContentReview as Review
+
+        try:
+            with self._session_factory() as session, session.begin():
+                session.execute(text("SELECT set_config('app.current_tenant_id', :tid, true)"),
+                                {"tid": str(tenant_id)})
+                session.execute(text("SET LOCAL statement_timeout = '500ms'"))
+                stmt = insert(Review)
+                stmt = stmt.on_conflict_do_update(
+                    index_elements=[Review.tenant_id, Review.cache_key],
+                    set_={'expires_at': stmt.excluded.expires_at},
+                )
+                for start in range(0, len(rows), 256):
+                    session.execute(stmt.values([
+                        dict(tenant_id=tenant_id, cache_key=row.body_key, request_id=row.request_id,
+                             expires_at=row.expires_at, record=row.model_dump(mode='json', exclude={'expires_at'}))
+                        for row in rows[start:start + 256]
+                    ]))
+                self.purge_expired_content_reviews(tenant_id, session=session)
+        except Exception as exc:
+            raise PersistUnavailable(PERSIST_UNAVAILABLE) from exc
 
     def active_content_keys(self, tenant_id: uuid.UUID, keys: set[str]) -> set[str]:
         """Read bounded refusal markers together, without loading any review records."""
