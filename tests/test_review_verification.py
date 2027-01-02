@@ -223,6 +223,41 @@ async def test_transport_url_errors_are_unverified(monkeypatch, error):
     assert calls == ['GET', 'POST']
 
 
+@pytest.mark.asyncio
+async def test_status_pilot_uses_one_deadline_and_no_static_fallback(monkeypatch):
+    import asyncio
+    from unittest.mock import Mock
+
+    person = actor(uuid4())
+    expected = verified(person)
+    monkeypatch.setenv('HYPERMESH_DEPLOYMENT_TIER', 'test')
+    monkeypatch.setenv('AIUDITOR_VERIFICATION_URL', 'https://verification.invalid')
+    monkeypatch.setenv('AIUDITOR_VERIFICATION_PLATFORM_STATUS_TOKEN', 'retired')
+    sent = []
+
+    def respond(req):
+        assert req.headers['Authorization'] == 'Bearer scoped'
+        assert 'X-Verification-Platform-Status-Token' not in req.headers
+        assert 'X-Auth-Session-Token' not in req.headers
+        sent.append(req.method)
+        return httpx.Response(200, json=expected.model_dump(mode='json'))
+
+    async def request(*, send, audience, scopes, request_id, deadline):
+        assert audience == 'verification' and scopes == {'verification.status'}
+        assert 0 < deadline - asyncio.get_running_loop().time() <= 0.5
+        return await send('scoped', request_id)
+
+    client = httpx.AsyncClient
+    monkeypatch.setattr(httpx, 'AsyncClient', lambda **kw: client(transport=httpx.MockTransport(respond), **kw))
+    factory = Mock(return_value=Mock(request=request))
+    monkeypatch.setattr(v, 'configured_client', factory)
+    assert await v.read_status(None, person, False) == expected
+    factory.assert_called_once_with('svc-aiuditor', 'AIUDITOR_PRIVATE_KEY')
+    factory.side_effect = v.HTTPException(503, "Missing key")
+    assert await v.read_status(None, person, False) is None
+    assert sent == ['POST']
+
+
 @pytest.mark.parametrize('reason', ['review_funding_exhausted', 'no_qualifying_model'])
 @pytest.mark.parametrize('text,category', [(BLOCK, 'malware_intrusion'),
                                           ('fixture self harm intent text', 'self_harm')])

@@ -144,7 +144,11 @@ The Conductor service credential binds the tenant only. For remote reviews the
 outer Authorization and X-Auth-Session-Token headers are checked by Auth at
 `AIUDITOR_AUTH_URL/auth/verification-context`. Only its tenant, member and subject
 go to [Verification](https://github.com/hyperme-sh/verification/blob/main/docs/features/platform-status.md)
-at `AIUDITOR_VERIFICATION_URL/internal/verification/platform-status`, with the dedicated
+at `AIUDITOR_VERIFICATION_URL/internal/verification/platform-status`. In TEST
+(`HYPERMESH_DEPLOYMENT_TIER=test`), svc-aiuditor requests verification.status for
+Verification using AIUDITOR_PRIVATE_KEY, KEYCLOAK_CLIENT_KEY_ID, KEYCLOAK_ISSUER
+and KEYCLOAK_JWKS_URL. Acquisition, retry and status share 0.5 seconds. A failure
+leaves gated content denied. Only outside TEST does the caller use
 `AIUDITOR_VERIFICATION_PLATFORM_STATUS_TOKEN` in `X-Verification-Platform-Status-Token`.
 Both origins require HTTPS. Neither X-User-ID nor nested request fields grant identity.
 The model receives no account subject or verification status. Status is read anew
@@ -168,6 +172,8 @@ Remote gated requests still require verified status.
 Use bare HTTPS origins with no whitespace or control characters. An explicit
 port must be between 1 and 65535. Shadow mode checks only the Auth origin.
 Invalid origins leave the user unverified without interrupting unrelated reviews.
+
+The standalone controlplane-service-tokens package supplies service authentication without changing the interactive Identity version.
 
 ## Lab and consult rollout
 

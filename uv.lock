@@ -214,6 +214,7 @@ dependencies = [
     { name = "controlplane-events" },
     { name = "controlplane-identity" },
     { name = "controlplane-legacy-auth-bridge" },
+    { name = "controlplane-service-tokens" },
     { name = "controlplane-tenancy" },
     { name = "cryptography" },
     { name = "httpx" },
@@ -239,6 +240,7 @@ requires-dist = [
     { name = "controlplane-events", git = "https://github.com/hyperme-sh/controlplane-events.git?rev=v0.1.2" },
     { name = "controlplane-identity", git = "https://github.com/hyperme-sh/controlplane-identity.git?rev=v0.15.0" },
     { name = "controlplane-legacy-auth-bridge", git = "https://github.com/hyperme-sh/controlplane-identity.git?subdirectory=compatibility&rev=v0.15.0" },
+    { name = "controlplane-service-tokens", git = "https://github.com/hyperme-sh/controlplane-identity.git?subdirectory=service-tokens&rev=v0.16.3" },
     { name = "controlplane-tenancy", git = "https://github.com/hyperme-sh/controlplane-tenancy.git?rev=v0.14.0" },
     { name = "cryptography", specifier = ">=47.0.0" },
     { name = "httpx", specifier = ">=0.28.0" },
@@ -953,6 +955,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "controlplane-service-tokens"
+version = "0.16.1"
+source = { git = "https://github.com/hyperme-sh/controlplane-identity.git?subdirectory=service-tokens&rev=v0.16.3#ada01a354e348cddf655c65942b5fd1f2f1f6520" }
+dependencies = [
+    { name = "fastapi" },
+    { name = "httpx" },
+    { name = "pyjwt", extra = ["crypto"] },
+]
+
+[[package]]
 name = "controlplane-tenancy"
 version = "0.14.0"
 source = { git = "https://github.com/hyperme-sh/controlplane-tenancy.git?rev=v0.14.0#3d9336ee17c64a67f1190c7d0d8e94b336de4e50" }
@@ -1438,19 +1450,20 @@ wheels = [
 
 [[package]]
 name = "fastapi"
-version = "0.162.0"
+version = "0.170.9"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "annotated-doc" },
+    { name = "anyio" },
     { name = "opentelemetry-api" },
     { name = "pydantic" },
     { name = "starlette" },
     { name = "typing-extensions" },
     { name = "typing-inspection" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/e9/eb/2cf8c80abf09b2800aef0a83b41066fbfda8ee5495b7a08b9d1af40f7046/fastapi-0.162.0.tar.gz", hash = "sha256:6a22c1e2e6e32e0633ee7e170f00009a29b8228b16feb219ee42f32fd8d88a8f", size = 527867, upload-time = "2026-10-23T18:47:33.264Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/15/69/e6b2e1334dc6cf898c838d34fe7191fbefc0c06873385d8ef9f7ce3f314d/fastapi-0.170.9.tar.gz", hash = "sha256:c1297aecff12d940a4aa9f0ca5225718f728dc5dea6302b6e2a9b09d72ea7ad7", size = 585323, upload-time = "2026-12-31T15:00:26.914Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/b4/4f/3f2c25c9b43970b5e9a08beb5e04776247edea684ddc0930f4f02f0bb6cb/fastapi-0.162.0-py3-none-any.whl", hash = "sha256:3785963de305dd09912426cb81f2d230fce98ab3521cdfe97265c8d14983128c", size = 148912, upload-time = "2026-10-23T18:47:31.734Z" },
+    { url = "https://files.pythonhosted.org/packages/04/da/82074fce093bdd2c73fcc701647c237950ed0cf447edb42feff6f4def3d5/fastapi-0.170.9-py3-none-any.whl", hash = "sha256:b2bf329442b4689cc48d9f9661fb233836406e737cba69be08b014ed57e137ec", size = 171227, upload-time = "2026-12-31T15:00:24.955Z" },
 ]
 
 [package.optional-dependencies]

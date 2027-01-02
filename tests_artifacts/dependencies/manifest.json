@@ -130,6 +130,21 @@
       "source_archive_sha256": "4a74de2e4491de9edb326ddc591ca8f2f8c5e933fcce8c73dbdd0db00a63b122",
       "qualification": "Exact-source development fixture; no publication claimed",
       "source_tree": "a2247425f08cda21e7fdea3e1600812637a6428d"
+    },
+    {
+      "distribution": "controlplane-service-tokens",
+      "version": "0.16.1",
+      "dependency_revision": "ada01a354e348cddf655c65942b5fd1f2f1f6520",
+      "artifact_revision": "ada01a354e348cddf655c65942b5fd1f2f1f6520",
+      "wheel": "controlplane_service_tokens-0.16.1-py3-none-any.whl",
+      "sha256": "08939d81f503a718c508f46a3bee3a6d337287bca0decf95c243ae080e3d8c0b",
+      "source_url": "https://github.com/hyperme-sh/controlplane-identity/tree/ada01a354e348cddf655c65942b5fd1f2f1f6520/service-tokens",
+      "source_archive_sha256": "fe6eef27c85b6273437f929bb596987e60361a12ea50936e2f95a6c5106ef7b9",
+      "source_tree": "85be47b21ef692a311a9cd6dc1dad49f3fbafd47",
+      "build_command": "uv build --wheel --no-sources <clean archive of the lockfile revision>",
+      "delivery": "local_build_from_exact_clean_git_revision",
+      "qualification": "Exact-source development fixture; no publication claimed",
+      "declared_git_requirements": []
     }
   ]
 }

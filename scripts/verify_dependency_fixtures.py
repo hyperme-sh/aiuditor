@@ -10,11 +10,11 @@ import zipfile
 
 
 def tagged_source(requirement):
-    match = re.fullmatch(r'(controlplane-[a-z-]+|operator-ban-store|auth-service|spanopticon-models|spanopticon-tests|hypermesh-ticket|user-service) @ git\+https://github.com/hyperme-sh/([a-z-]+)\.git@(v[0-9]+\.[0-9]+\.[0-9]+)(#subdirectory=(?:core/user-service/contracts|core/user-service|compatibility))?', requirement)
+    match = re.fullmatch(r'(controlplane-[a-z-]+|operator-ban-store|auth-service|spanopticon-models|spanopticon-tests|hypermesh-ticket|user-service) @ git\+https://github.com/hyperme-sh/([a-z-]+)\.git@(v[0-9]+\.[0-9]+\.[0-9]+)(#subdirectory=(?:core/user-service/contracts|core/user-service|compatibility|service-tokens))?', requirement)
     if not match:
         raise ValueError('Unsupported dependency tag')
     name, repo, revision, subdirectory = match.groups()
-    if repo != {'operator-ban-store':'user-service','spanopticon-models':'controlplane-models','spanopticon-tests':'controlplane-tests','controlplane-legacy-auth-bridge':'controlplane-identity'}.get(name,name) or subdirectory != {'operator-ban-store':'#subdirectory=core/user-service/contracts','user-service':'#subdirectory=core/user-service','controlplane-legacy-auth-bridge':'#subdirectory=compatibility'}.get(name):
+    if repo != {'controlplane-service-tokens':'controlplane-identity','operator-ban-store':'user-service','spanopticon-models':'controlplane-models','spanopticon-tests':'controlplane-tests','controlplane-legacy-auth-bridge':'controlplane-identity'}.get(name,name) or subdirectory != {'controlplane-service-tokens':'#subdirectory=service-tokens','operator-ban-store':'#subdirectory=core/user-service/contracts','user-service':'#subdirectory=core/user-service','controlplane-legacy-auth-bridge':'#subdirectory=compatibility'}.get(name):
         raise ValueError('Unexpected dependency owner or subdirectory')
     query = subdirectory[1:].replace('/', '%2F') + '&' if subdirectory else ''
     return name, f'https://github.com/hyperme-sh/{repo}.git?{query}rev={revision}'
