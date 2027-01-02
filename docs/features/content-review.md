@@ -214,3 +214,10 @@ Refusal recording has a separate limit of 64 messages and 64 KiB per request
 and 1,024 distinct refusal markers per tenant. On overflow one tenant-scoped
 marker suppresses shadow and consult dispatch for the ten-minute reuse window.
 Other tenants and deterministic screening remain unaffected.
+
+Before either a customer or shadow consult, AIuditor scans every eligible turn
+before assigning placeholders. An exact value detected in one turn receives the
+same typed placeholder in earlier and later turns, even when repeated without
+its password label or bearer prefix. Overlapping spans are replaced together,
+with secrets taking precedence. Numbering skips literal placeholders in the
+input. The mapping exists only while preparing that consult.

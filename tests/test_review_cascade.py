@@ -442,3 +442,51 @@ async def test_failed_cascade_refusal_write_locally_suppresses_later_dispatch(ca
     assert not await consult_context.shadow_allowed(state.store, case['tenant_id'], env)
     subject = ReviewSubject(tenant_id=case['tenant_id'])
     assert not consult_context.eligible(env, subject, state.store)
+
+
+@pytest.mark.parametrize('mode', ['enabled', 'shadow'])
+async def test_consult_redacts_repeats_across_turns(case, monkeypatch, mode):
+    monkeypatch.setenv('AIUDITOR_REVIEW_CASCADE_MODE', mode)
+    env = case['envelope']
+    env.conversation_id = 'scoped'
+    env.request.body['messages'] = [
+        dict(role='user', content='Robin [NAME_1]'),
+        dict(role='assistant', content='sample-value Robin'),
+        dict(role='user', content=TEXT + ' Robin password="sample-value"'),
+    ]
+    start = len(TEXT) + 1
+    detector = AsyncMock(side_effect=[[], [], [privacy.Span(start=start, end=start + 5, kind='NAME')]])
+    monkeypatch.setattr(privacy, 'gliner', detector)
+    state = case['state']
+    verdict, _ = await apply_content_review(**case)
+    await asyncio.gather(*state.background)
+    consult = state.caller.calls[-1]
+    assert consult['reviewer_role'] == 'consult'
+    assert consult['review_input']['segments'] == [
+        dict(role='user', text='[NAME_2] [NAME_1]'),
+        dict(role='assistant', text='[SECRET_1] [NAME_2]'),
+        dict(role='user', text=TEXT + ' [NAME_2] password="[SECRET_1]"'),
+    ]
+    assert detector.await_count == 3
+    assert (verdict.consult_summary is None) == (mode == 'shadow')
+    for value in ('Robin', 'sample-value'):
+        assert value not in str(state.store._memory)
+        assert value not in str(consult)
+
+
+async def test_redaction_unions_repeated_overlaps_with_secret_precedence(monkeypatch):
+    spans = [privacy.Span(start=0, end=4, kind='NAME'),
+             privacy.Span(start=0, end=3, kind='SECRET')]
+    monkeypatch.setattr(privacy, 'gliner', AsyncMock(side_effect=[[], spans]))
+    result = await privacy.redact([dict(role='user', text='ababab aba'),
+                                   dict(role='assistant', text='abab')])
+    assert result[0]['text'] == '[SECRET_1] [SECRET_2]'
+    assert result[1]['text'] == '[SECRET_3]'
+
+
+@pytest.mark.parametrize('kind', ['UNKNOWN', 'NAME'])
+async def test_invalid_detector_span_is_rejected_before_propagation(monkeypatch, kind):
+    span = privacy.Span(start=0, end=7 if kind == 'NAME' else 1, kind=kind)
+    monkeypatch.setattr(privacy, 'gliner', AsyncMock(return_value=[span]))
+    with pytest.raises(ValueError, match='Invalid privacy span'):
+        await privacy.redact([dict(role='user', text='short')])
