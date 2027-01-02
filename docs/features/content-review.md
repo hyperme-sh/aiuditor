@@ -168,3 +168,5 @@ Remote gated requests still require verified status.
 Use bare HTTPS origins with no whitespace or control characters. An explicit
 port must be between 1 and 65535. Shadow mode checks only the Auth origin.
 Invalid origins leave the user unverified without interrupting unrelated reviews.
+
+The standalone controlplane-service-tokens package supplies service authentication without changing the interactive Identity version.
