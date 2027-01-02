@@ -18,7 +18,14 @@ tenant ID to `GET /api/v1/hypermesh/aiuditor/tenant-status` with a fresh
 status before opening the request session. An inactive tenant receives 403.
 An unavailable or mismatched reply prevents access with 503. Status is checked
 on every request even if the original JWT remains valid after tenant deletion.
-Purpose-authenticated machine routes retain their separate authority checks.
+For signed broker calls, AIuditor authenticates the body before asking Plane
+about the signed tenant. This check runs before opening the workspace
+transaction, including for unexpired grants. Internal calls use the existing
+HTTPS `HYPERMESH_SERVICE_URL` and `HYPERMESH_INTERNAL_TOKEN` with
+`/api/v1/hypermesh/aiuditor/internal/tenant-status`. The request carries no
+broker signature or user token. Machine issuance and introspection, phone
+mesh, private admissions and capability decisions also check activity.
+Revocation itself remains available to retire stale machine credentials.
 
 ## Ownership and transactions
 

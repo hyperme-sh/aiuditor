@@ -5,6 +5,7 @@ import json
 import uuid
 
 import httpx
+from unittest.mock import AsyncMock
 import pytest
 from aiuditor_service import middleware
 from aiuditor_service.middleware import AiuditorServiceDbMiddleware
@@ -27,6 +28,7 @@ REPOSITORY = "registry.example.com/runtime/model"
 
 @pytest.fixture
 async def plane(async_engine, monkeypatch, legacy_directory):
+    monkeypatch.setattr(routes, "require_service_tenant", AsyncMock(return_value=None))
     maker = async_sessionmaker(async_engine, expire_on_commit=False)
     monkeypatch.setattr(routes, "get_session_maker", lambda: maker)
     monkeypatch.setenv("AIUDITOR_MODEL_ADMISSION_TOKEN", "a" * 32)

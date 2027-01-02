@@ -57,11 +57,15 @@ def _https_origin(value: str) -> str:
     return origin
 
 
-async def _plane_fact(request, tenant, origin, path, model, *, params=None):
+def _caller_auth(request):
+    token = bearer_secret(request)
+    if not token:
+        raise HTTPException(401, "Verified tenant session required")
+    return {"Authorization": "Bearer " + token}
+
+
+async def _plane_fact(auth, tenant, origin, path, model, *, params=None):
     try:
-        token = bearer_secret(request)
-        if not token:
-            raise HTTPException(401, "Verified tenant session required")
         origin = _https_origin(origin)
         context = ssl.create_default_context(
             cafile=os.environ.get("AIUDITOR_TENANCY_PLANE_CA_FILE") or None
@@ -73,7 +77,7 @@ async def _plane_fact(request, tenant, origin, path, model, *, params=None):
                 origin + "/api/v1/hypermesh/aiuditor/" + path,
                 params=params,
                 headers={
-                    "Authorization": "Bearer " + token,
+                    **auth,
                     "X-Tenant-ID": str(tenant),
                     "Cache-Control": "no-cache, no-store",
                 },
@@ -91,10 +95,23 @@ async def _plane_fact(request, tenant, origin, path, model, *, params=None):
 
 
 async def require_active_tenant(request, tenant: uuid.UUID):
+    await _check_status(_caller_auth(request), tenant, os.environ.get("AIUDITOR_TENANCY_PLANE_URL", ""),
+                        "tenant-status")
+
+
+async def require_service_tenant(tenant: uuid.UUID):
+    """Only after purpose authentication. Never forward the caller's credential."""
+    token = os.environ.get("HYPERMESH_INTERNAL_TOKEN", "").strip()
+    if not token:
+        raise HTTPException(503, "Plane service authority is unavailable")
+    await _check_status({"X-Internal-Token": token}, tenant, os.environ.get("HYPERMESH_SERVICE_URL", ""),
+                        "internal/tenant-status")
+
+
+async def _check_status(auth, tenant, origin, path):
     nonce = uuid.uuid4()
     fact = await _plane_fact(
-        request, tenant, os.environ.get("AIUDITOR_TENANCY_PLANE_URL", ""),
-        "tenant-status", PlaneTenantStatus, params={"request_id": str(nonce)},
+        auth, tenant, origin, path, PlaneTenantStatus, params={"request_id": str(nonce)},
     )
     if fact.request_id != nonce:
         raise HTTPException(503, "Plane tenant authority is unavailable")
@@ -103,7 +120,7 @@ async def require_active_tenant(request, tenant: uuid.UUID):
 
 
 async def require_plane_approval(request, tenant: uuid.UUID, subject: str, origin: str):
-    fact = await _plane_fact(request, tenant, origin, "tenant-authority", PlaneTenantAuthority)
+    fact = await _plane_fact(_caller_auth(request), tenant, origin, "tenant-authority", PlaneTenantAuthority)
     if fact.subject != subject:
         raise HTTPException(503, "Plane tenant authority is unavailable")
     if not (fact.tenant_active and fact.member_active and fact.approval_allowed):

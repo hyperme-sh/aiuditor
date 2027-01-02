@@ -23,6 +23,7 @@ from controlplane_legacy_auth_bridge import (
 )
 from controlplane_tenancy.db_session import get_db_session, get_session_maker
 from controlplane_tenancy.tenant_guc import set_current_tenant_id_guc
+from aiuditor_service.approval_authority import require_service_tenant
 from fastapi import APIRouter, HTTPException, Request, Response
 from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
@@ -175,6 +176,7 @@ def view(row):
 @router.post("/internal/private-model-admissions")
 async def create(request: Request, response: Response, body: AdmissionCreate):
     tenant = internal_tenant(request)
+    await require_service_tenant(tenant)
     if body.target.license.strip().lower() not in LICENSE_ALLOWLIST:
         raise HTTPException(422, "License not on admission allowlist")
     async with transaction(tenant, response) as session:
@@ -217,6 +219,7 @@ async def create(request: Request, response: Response, body: AdmissionCreate):
 @router.get("/internal/private-model-admissions/{admission_id}")
 async def internal_read(request: Request, response: Response, admission_id: uuid.UUID):
     tenant = internal_tenant(request)
+    await require_service_tenant(tenant)
     async with transaction(tenant, response) as session:
         return view(await admission(session, tenant, admission_id))
 
@@ -226,6 +229,7 @@ async def sandbox(
     request: Request, response: Response, admission_id: uuid.UUID, body: SandboxEvidence
 ):
     tenant = internal_tenant(request)
+    await require_service_tenant(tenant)
     async with transaction(tenant, response) as session:
         row = await admission(session, tenant, admission_id)
         target = row.target

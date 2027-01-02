@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+import os
 
 from fastapi import HTTPException, Request
 from starlette.middleware.base import BaseHTTPMiddleware
 
+from controlplane_identity.internal_token import request_has_internal_token
 from controlplane_tenancy.db_session import (
     get_session_maker,
     reset_db_session,
@@ -14,7 +16,7 @@ from controlplane_tenancy.db_session import (
 )
 from sqlalchemy import event, text
 
-from aiuditor_service.approval_authority import require_active_tenant
+from aiuditor_service.approval_authority import require_active_tenant, require_service_tenant
 from aiuditor_service.tenant import rls_tenant_id
 
 
@@ -53,6 +55,12 @@ class AiuditorServiceDbMiddleware(BaseHTTPMiddleware):
             tid = await asyncio.to_thread(rls_tenant_id, request)
             if tid is not None:
                 await require_active_tenant(request, tid)
+            elif (request.headers.get("X-Tenant-ID")
+                  and not request.url.path.startswith("/api/v1/aiuditor/machine/")
+                  and request_has_internal_token(request, os.getenv("AIUDITOR_INTERNAL_TOKEN", ""))):
+                from aiuditor_service.approvals import require_hold_actor
+
+                await require_service_tenant(require_hold_actor(request))
         except HTTPException as exc:
             from starlette.responses import JSONResponse
 

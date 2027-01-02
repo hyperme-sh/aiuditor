@@ -4,6 +4,7 @@ from types import SimpleNamespace
 import time
 import uuid
 
+from unittest.mock import AsyncMock
 import pytest
 from fastapi import HTTPException, Response
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
@@ -13,6 +14,7 @@ from test_machine_proof import proof
 
 @pytest.mark.asyncio
 async def test_client_routes_require_attestation_and_keep_policy(monkeypatch):
+    monkeypatch.setattr(routes, "require_service_tenant", AsyncMock(return_value=None))
     tid = uuid.uuid4()
     key = Ed25519PrivateKey.generate()
     first = proof(key, tid, now=int(time.time()))
