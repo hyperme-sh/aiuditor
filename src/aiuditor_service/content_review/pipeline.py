@@ -355,18 +355,15 @@ def _shadow_completed(state, task):
         logger.warning('Shadow review unavailable')
 
 
-async def _record_shadow_refusal(store, tenant_id, envelope):
-    try:
-        async with asyncio.timeout(0.1):
-            await consult_context.remember_refusal(store, tenant_id, envelope)
-    except Exception:
-        store.suppress_consults(tenant_id)
-        logger.warning('Shadow evaluation suppressed after refusal recording failure')
+async def _evaluate_shadow(state, publish_shadow, **args):
+    _, notice = await _apply(state, mode=ContentReviewMode.SHADOW, use_cascade=True, **args)
+    if notice is not None and publish_shadow is not None:
+        await publish_shadow(notice)
 
 
 async def apply_content_review(
     state: ContentReviewState, *, tenant_id, envelope, verdict, policy_id, rule_flags,
-    user_id=None, mode=None,
+    user_id=None, mode=None, publish_shadow=None,
 ):
     mode = mode or content_review_mode()
     rollout = cascade_mode()
@@ -375,10 +372,7 @@ async def apply_content_review(
     if mode == ContentReviewMode.OFF:
         return _customer_verdict(verdict, enabled=False), None
     if rollout != ContentReviewMode.OFF and envelope.event == 'upstream_refusal':
-        if rollout == ContentReviewMode.SHADOW:
-            await _record_shadow_refusal(state.store, tenant_id, envelope)
-        else:
-            await consult_context.remember_refusal(state.store, tenant_id, envelope)
+        await consult_context.remember_refusal(state.store, tenant_id, envelope)
         # Still run deterministic screening. A refusal can never trigger a new model call.
         state = ContentReviewState(None, state.store, state.pack)
         return await _apply(state, mode=mode, use_cascade=True, **args)
@@ -395,7 +389,7 @@ async def apply_content_review(
             and await consult_context.shadow_allowed(state.store, tenant_id, envelope)
             and len(state.background) < 32):
         task = asyncio.create_task(
-            _apply(state, mode=ContentReviewMode.SHADOW, use_cascade=True, **args),
+            _evaluate_shadow(state, publish_shadow, **args),
             context=contextvars.Context(),
         )
         state.background.add(task)
@@ -575,7 +569,7 @@ async def _apply(
 
     if (not use_cascade and cascade_mode() == ContentReviewMode.SHADOW
             and ai_response is not None and ai_response.status == 'refused'):
-        await _record_shadow_refusal(state.store, tenant_id, envelope)
+        await consult_context.remember_refusal(state.store, tenant_id, envelope)
     if fallback_reason is not None:
         rules_verdict, rules_outcome = _rules_only_verdict(
             heuristic=heuristic,

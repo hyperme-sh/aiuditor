@@ -1,4 +1,5 @@
 """Tenant policy decisions for conductor; request bodies are never logged."""
+from functools import partial
 import hashlib
 import json
 import logging
@@ -197,6 +198,7 @@ async def review_async(request, store, tenant, envelope) -> ReviewVerdict:
             rule_flags=rule_flags,
             user_id=user_id,
             mode=mode,
+            publish_shadow=partial(_publish_rules_only, request, tenant),
         )
     elif mode == ContentReviewMode.OFF:
         verdict.flags = None
@@ -227,27 +229,31 @@ async def review_async(request, store, tenant, envelope) -> ReviewVerdict:
         'policy_id': str(policy.id) if policy else None,
         'verdict': verdict.model_dump(mode='json', exclude_none=True)}, sort_keys=True))
     if rules_only is not None:
-        from aiuditor_service.atomic_events import operation, publish_owned_event
-        from aiuditor_service.content_review.metrics import RULES_ONLY
-        from aiuditor_service.content_review.rules_only_event import rules_only_event_payload
-        from aiuditor_service.events import REVIEW_RULES_ONLY_V1
-
-        payload = rules_only_event_payload(
-            reason=rules_only.reason,
-            review_class=rules_only.review_class,
-            request_id=rules_only.request_id,
-            subject=rules_only.subject,
-            policy_version=rules_only.policy_version,
-            heuristic_version=rules_only.heuristic_version,
-            model_config_version=rules_only.model_config_version,
-            outcome=rules_only.outcome,
-            triggered_categories=list(rules_only.triggered_categories),
-            occurred_at=datetime.now(UTC),
-        )
-        async with operation(request.app.state.aiuditor_persist):
-            await publish_owned_event(request, tenant_id=tenant, event_type=REVIEW_RULES_ONLY_V1, payload=payload)
-        RULES_ONLY.labels(rules_only.review_class, rules_only.outcome).inc()
+        await _publish_rules_only(request, tenant, rules_only)
     return verdict
+
+
+async def _publish_rules_only(request, tenant, rules_only):
+    from aiuditor_service.atomic_events import operation, publish_owned_event
+    from aiuditor_service.content_review.metrics import RULES_ONLY
+    from aiuditor_service.content_review.rules_only_event import rules_only_event_payload
+    from aiuditor_service.events import REVIEW_RULES_ONLY_V1
+
+    payload = rules_only_event_payload(
+        reason=rules_only.reason,
+        review_class=rules_only.review_class,
+        request_id=rules_only.request_id,
+        subject=rules_only.subject,
+        policy_version=rules_only.policy_version,
+        heuristic_version=rules_only.heuristic_version,
+        model_config_version=rules_only.model_config_version,
+        outcome=rules_only.outcome,
+        triggered_categories=list(rules_only.triggered_categories),
+        occurred_at=datetime.now(UTC),
+    )
+    async with operation(request.app.state.aiuditor_persist):
+        await publish_owned_event(request, tenant_id=tenant, event_type=REVIEW_RULES_ONLY_V1, payload=payload)
+    RULES_ONLY.labels(rules_only.review_class, rules_only.outcome).inc()
 
 
 def require_reviewer(request):

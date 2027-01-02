@@ -2,6 +2,7 @@
 import asyncio
 import hashlib
 import json
+import logging
 
 from .text import extract_text
 from .privacy import redact
@@ -66,6 +67,13 @@ def _message_keys(tenant, message):
 
 
 def _record(store, tenant, envelope):
+    # Text outside messages (including tool schemas) cannot be reliably
+    # attributed to a turn if later repackaged as a user prompt.
+    body = envelope.request.body
+    if (set(body) - {'messages', 'model', 'lease_id'}
+            or any(not isinstance(body.get(key, ''), str) for key in ('model', 'lease_id'))):
+        store.record_refusals(tenant, None)
+        return
     messages = _messages(envelope, count=64, byte_limit=65_536)
     keys = set()
     for message in messages:
@@ -83,7 +91,15 @@ def _record(store, tenant, envelope):
 
 
 async def remember_refusal(store, tenant, envelope):
-    await asyncio.to_thread(_record, store, tenant, envelope)
+    try:
+        async with asyncio.timeout(0.1):
+            await asyncio.to_thread(_record, store, tenant, envelope)
+    except asyncio.CancelledError:
+        store.suppress_consults(tenant)
+        raise
+    except Exception:
+        store.suppress_consults(tenant)
+        logging.getLogger(__name__).warning('Consults suppressed after refusal recording failure')
 
 
 def _refused(store, tenant, messages):

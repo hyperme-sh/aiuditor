@@ -389,3 +389,33 @@ async def test_shadow_marker_failure_keeps_customer_baseline(case, monkeypatch):
     assert {f.category for f in verdict.flags} == {'personal_data_export'}
     assert not state.background and caller.await_count == 1
     assert not await consult_context.shadow_allowed(state.store, case['tenant_id'], case['envelope'])
+
+
+async def test_refused_tool_definition_repackaged_as_text(case):
+    env = case['envelope']
+    tenant = case['tenant_id']
+    store = case['state'].store
+    env.request.body['tools'] = [{'description': 'refused tool definition'}]
+    await consult_context.remember_refusal(store, tenant, env)
+    env.request.body = {'messages': [dict(role='user', content='refused tool definition')]}
+    assert not await consult_context.shadow_allowed(store, tenant, env)
+    assert not consult_context.eligible(env, ReviewSubject(tenant_id=tenant), store)
+
+
+@pytest.mark.parametrize('role', ['lab', 'consult'])
+async def test_failed_cascade_refusal_write_locally_suppresses_later_dispatch(case, role, monkeypatch):
+    from aiuditor_service.persist import MemoryPersistSession, PersistUnavailable
+
+    def unavailable(*args):
+        raise PersistUnavailable('unavailable')
+
+    state = case['state']
+    state.store.persist = MemoryPersistSession()
+    setattr(state.caller, role, 'refused')
+    with monkeypatch.context() as patch:
+        patch.setattr(state.store.persist, 'save_refusals', unavailable)
+        await apply_content_review(**case)
+    env = case['envelope']
+    assert not await consult_context.shadow_allowed(state.store, case['tenant_id'], env)
+    subject = ReviewSubject(tenant_id=case['tenant_id'])
+    assert not consult_context.eligible(env, subject, state.store)
