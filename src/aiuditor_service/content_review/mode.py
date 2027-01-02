@@ -1,6 +1,7 @@
 """Operator-controlled content review rollout modes."""
 from __future__ import annotations
 
+import math
 import os
 from enum import Enum
 
@@ -38,49 +39,47 @@ def review_class_for_mode(mode: ContentReviewMode | None = None) -> str:
 
 CONDUCTOR_REVIEW_TIMEOUT_ENV = 'AIUDITOR_CONDUCTOR_REVIEW_TIMEOUT_SECONDS'
 REVIEW_DEADLINE_ENV = 'AIUDITOR_REVIEW_DEADLINE_SECONDS'
-_DEFAULT_CONDUCTOR_TIMEOUT_SECONDS = 6.0
-_DEFAULT_REVIEW_DEADLINE_SECONDS = 4.0
+_DEFAULT_CONDUCTOR_TIMEOUT_SECONDS = 10.0
+_DEFAULT_REVIEW_DEADLINE_SECONDS = 8.0
 _REVIEW_DEADLINE_MARGIN_SECONDS = 1.0
 
 
-def conductor_review_timeout_seconds() -> float:
-    raw = (os.environ.get(CONDUCTOR_REVIEW_TIMEOUT_ENV) or str(_DEFAULT_CONDUCTOR_TIMEOUT_SECONDS)).strip()
+def cascade_mode() -> ContentReviewMode:
+    return ContentReviewMode(os.getenv('AIUDITOR_REVIEW_CASCADE_MODE', 'off').strip().lower())
+
+
+def _seconds(name: str, default: float) -> float:
     try:
-        value = float(raw)
+        value = float(os.getenv(name, str(default)))
     except ValueError:
-        value = _DEFAULT_CONDUCTOR_TIMEOUT_SECONDS
-    return max(2.0, min(value, 30.0))
+        raise ValueError(f'{name} must be a number of seconds') from None
+    if not math.isfinite(value) or value <= 0:
+        raise ValueError(f'{name} must be finite and positive')
+    return value
+
+
+def conductor_review_timeout_seconds() -> float:
+    return _seconds(CONDUCTOR_REVIEW_TIMEOUT_ENV, _DEFAULT_CONDUCTOR_TIMEOUT_SECONDS)
 
 
 def review_deadline_cap_seconds() -> float:
-    return max(1.0, conductor_review_timeout_seconds() - _REVIEW_DEADLINE_MARGIN_SECONDS)
+    return conductor_review_timeout_seconds() - _REVIEW_DEADLINE_MARGIN_SECONDS
 
 
 def review_deadline_seconds() -> float:
-    raw = (os.environ.get(REVIEW_DEADLINE_ENV) or str(_DEFAULT_REVIEW_DEADLINE_SECONDS)).strip()
-    try:
-        value = float(raw)
-    except ValueError:
-        value = _DEFAULT_REVIEW_DEADLINE_SECONDS
-    return max(1.0, min(value, review_deadline_cap_seconds()))
+    return _seconds(REVIEW_DEADLINE_ENV, _DEFAULT_REVIEW_DEADLINE_SECONDS)
 
 
 def validate_review_deadline_config() -> None:
-    """Fail fast when the review deadline cannot fit inside Conductor's synchronous budget."""
-
-    raw = (os.environ.get(REVIEW_DEADLINE_ENV) or '').strip()
-    if not raw:
-        return
     try:
-        requested = float(raw)
+        mode = cascade_mode()
     except ValueError:
-        raise ValueError(
-            f'{REVIEW_DEADLINE_ENV} must be a number of seconds (got {raw!r})'
-        ) from None
+        raise ValueError('AIUDITOR_REVIEW_CASCADE_MODE must be off, shadow or enabled') from None
+    requested = review_deadline_seconds()
     cap = review_deadline_cap_seconds()
+    if mode != ContentReviewMode.OFF and conductor_review_timeout_seconds() < 10:
+        raise ValueError(f'{CONDUCTOR_REVIEW_TIMEOUT_ENV} must be at least 10 for cascade')
+    if mode == ContentReviewMode.OFF and REVIEW_DEADLINE_ENV not in os.environ:
+        requested = 4
     if requested > cap:
-        raise ValueError(
-            f'{REVIEW_DEADLINE_ENV}={requested} exceeds the Conductor budget; use at most {cap} '
-            f'(Conductor timeout {conductor_review_timeout_seconds()}s minus '
-            f'{_REVIEW_DEADLINE_MARGIN_SECONDS}s for verdict serialization)'
-        )
+        raise ValueError(f'{REVIEW_DEADLINE_ENV} exceeds the Conductor budget from {CONDUCTOR_REVIEW_TIMEOUT_ENV}')

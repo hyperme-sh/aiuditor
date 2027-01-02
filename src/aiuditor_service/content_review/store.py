@@ -11,6 +11,7 @@ from datetime import UTC, datetime, timedelta
 
 from aiuditor_service.content_review.contracts import AiServiceReviewResponse, ReviewFinding, StoredContentReview
 
+OVERFLOW_KEY = hashlib.sha256(b'aiuditor:refusal-overflow:v1').hexdigest()
 DEFAULT_REUSE_WINDOW = timedelta(minutes=10)
 
 
@@ -27,6 +28,7 @@ def body_cache_key(
     model_config_version: str,
     heuristic_sensitivity: int,
     review_class: str,
+    conversation_id: str | None = None,
 ) -> str:
     canonical = json.dumps(body, sort_keys=True, separators=(',', ':'))
     digest = hashlib.sha256(
@@ -43,6 +45,7 @@ def body_cache_key(
                 model_config_version,
                 f'sensitivity:{heuristic_sensitivity}',
                 f'review_class:{review_class}',
+                *([f'conversation:{conversation_id}'] if conversation_id else []),
             ],
             separators=(',', ':'),
         ).encode(),
@@ -109,6 +112,49 @@ class ContentReviewStore:
             expired = [key for key, row in self._memory.items() if self._expired(row, stamp)]
             for key in expired:
                 self._memory.pop(key, None)
+
+    def record_refusals(self, tenant_id, keys):
+        stamp = datetime.now(UTC)
+
+        def marker(key):
+            request_id = uuid.uuid4()
+            return StoredContentReview(
+                request_id=request_id, upstream_request_id=request_id, body_key=key, status='refused',
+                expires_at=stamp + self.reuse_window, policy_version='refusal', heuristic_version='-',
+                prompt_version='-', model_config_version='-',
+            )
+
+        rows = [marker(OVERFLOW_KEY)] if keys is None or len(keys) > 64 else [marker(key) for key in sorted(keys)]
+        if not rows:
+            return
+        if self.persist is not None:
+            self.persist.save_refusals(tenant_id, rows)
+            return
+        self.evict_expired(now=stamp)
+        with self._thread_lock:
+            self._memory.update({self._bucket_key(tenant_id, row.body_key): row for row in rows})
+
+    def suppress_consults(self, tenant_id):
+        # Keep a local, expiring fail-closed marker even if SQL is unavailable.
+        key = self._bucket_key(tenant_id, OVERFLOW_KEY)
+        request_id = uuid.uuid4()
+        expiry = datetime.now(UTC) + self.reuse_window
+        with self._thread_lock:
+            self._memory[key] = StoredContentReview(
+                request_id=request_id, upstream_request_id=request_id, body_key=OVERFLOW_KEY,
+                status='refused', expires_at=expiry, policy_version='refusal',
+                heuristic_version='-', prompt_version='-', model_config_version='-',
+            )
+
+    def refusal_keys(self, tenant_id: uuid.UUID, keys: set[str]) -> set[str]:
+        now = datetime.now(UTC)
+        query = keys | {OVERFLOW_KEY}
+        with self._thread_lock:
+            found = {key for key in query if (row := self._memory.get(self._bucket_key(tenant_id, key)))
+                     and not self._expired(row, now)}
+        if self.persist is not None and OVERFLOW_KEY not in found:
+            found.update(self.persist.active_content_keys(tenant_id, query))
+        return query if OVERFLOW_KEY in found else found
 
     def read(self, tenant_id: uuid.UUID, body_key: str, *, now: datetime | None = None) -> StoredContentReview | None:
         stamp = now or datetime.now(UTC)
@@ -191,6 +237,8 @@ class ContentReviewStore:
         heuristic_version: str,
         prompt_version: str,
         model_config_version: str,
+        consult_summary=None,
+        consult_failed: bool = False,
         now: datetime | None = None,
     ) -> StoredContentReview:
         stamp = now or datetime.now(UTC)
@@ -200,6 +248,8 @@ class ContentReviewStore:
             upstream_request_id=upstream_request_id,
             body_key=body_key,
             findings=findings,
+            consult_summary=consult_summary,
+            consult_failed=consult_failed,
             status=response.status,
             reason=None,  # Upstream diagnostics may contain request content.
             expires_at=stamp + self.reuse_window,

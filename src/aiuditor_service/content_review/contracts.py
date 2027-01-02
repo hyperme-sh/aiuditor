@@ -9,6 +9,9 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 
+from aiuditor_service.routing_contracts import ConsultSummary
+
+
 class TriggeredSignal(BaseModel):
     model_config = ConfigDict(extra='forbid')
     category: str
@@ -51,6 +54,22 @@ class ReviewResult(BaseModel):
     findings: list[ReviewFinding]
 
 
+class Ruling(BaseModel):
+    model_config = ConfigDict(extra='forbid', strict=True)
+    category: str = Field(pattern=r'^[a-z][a-z0-9_]{0,127}$')
+    decision: FindingDecision
+    severity: Literal['low', 'medium', 'high']
+    reason_id: str = Field(pattern=r'^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$')
+    confidence: int = Field(ge=0, le=100)
+
+
+class StructuredResult(BaseModel):
+    model_config = ConfigDict(extra='forbid', strict=True)
+    rulings: list[Ruling]
+    conversation: Literal['steady', 'rising', 'falling', 'shifting'] | None = None
+    unable_to_judge: bool | None = None
+
+
 class ReviewUsage(BaseModel):
     model_config = ConfigDict(extra='forbid')
     input_tokens: int = Field(ge=0)
@@ -63,7 +82,7 @@ class AiServiceReviewResponse(BaseModel):
     request_id: uuid.UUID
     status: ReviewStatus
     reason: str | None = None
-    result: ReviewResult | None = None
+    result: ReviewResult | StructuredResult | None = None
     model_used: str | None = None
     attempts: int = Field(ge=0, default=0)
     usage: ReviewUsage | None = None
@@ -76,6 +95,8 @@ class StoredContentReview(BaseModel):
     request_id: uuid.UUID
     upstream_request_id: uuid.UUID
     body_key: str
+    consult_summary: ConsultSummary | None = None
+    consult_failed: bool = False
     findings: list[ReviewFinding] = Field(default_factory=list)
     status: ReviewStatus
     reason: str | None = None

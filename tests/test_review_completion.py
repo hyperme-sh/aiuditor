@@ -193,3 +193,27 @@ def test_long_input_prioritizes_blocking_passages_and_recent_turns():
     assert FLAG in segments[1]['text']
     assert [segment['text'] for segment in segments[-2:]] == ['latest request', 'latest result']
     assert sum((len(segment['text']) + 3) // 4 for segment in segments) <= 2000
+
+
+@pytest.mark.parametrize('rollback', [False, True])
+async def test_cascade_shadow_notice_commits_independently(monkeypatch, rollback):
+    monkeypatch.setenv('AIUDITOR_CONTENT_REVIEW_MODE', 'shadow')
+    monkeypatch.setenv('AIUDITOR_REVIEW_CASCADE_MODE', 'shadow')
+    store, tenant, _ = policy()
+    persist = MemoryPersistSession()
+    state = pipeline.ContentReviewState(None, ContentReviewStore(), FIXTURE_PACK)
+    app_state = SimpleNamespace(aiuditor_persist=persist, content_review=state)
+    request = SimpleNamespace(app=SimpleNamespace(state=app_state), headers={})
+    review_class = 'aiuditor.internal_evaluation'
+    before = count(metrics.RULES_ONLY, review_class, 'deny')
+    if rollback:
+        def fail_commit(*args):
+            raise RuntimeError('rollback')
+        monkeypatch.setattr('aiuditor_service.atomic_events._commit_memory', fail_commit)
+    verdict = await review_async(request, store, tenant, request_for(BLOCK))
+    assert verdict.action == 'allow' and verdict.flags is None
+    await asyncio.gather(*state.background, return_exceptions=True)
+    events = persist.rows.get('service_outbox', {}).get(str(tenant), {})
+    assert len(events) == int(not rollback)
+    assert count(metrics.RULES_ONLY, review_class, 'deny') == before + int(not rollback)
+    assert BLOCK not in str(events)
