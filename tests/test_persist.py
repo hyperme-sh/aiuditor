@@ -439,3 +439,27 @@ async def test_failed_sql_reads_return_503_preserve_cache_then_reconcile_empty(
     assert response.status_code == 200
     assert response.json() == []
     assert bucket == {}
+
+
+@pytest.mark.asyncio
+async def test_legacy_pool_mode_leaves_engine_defaults(monkeypatch, event_sink, host_lookup, plane_hop, provider_hop):
+    from unittest.mock import patch
+    from asgi_lifespan import LifespanManager
+    from api.core import config as api_config
+    from aiuditor_service.app import create_app
+    from aiuditor_service.persist import SqlPersistSession
+
+    monkeypatch.setenv("AIUDITOR_DATABASE_POOL_MODE", "transaction")
+    url = "postgresql+asyncpg://example/aiuditor"
+    monkeypatch.setattr(api_config.settings, "database_url", url)
+    with patch("sqlalchemy.create_engine") as sync:
+        SqlPersistSession.from_url(url)
+        sync.assert_called_once_with("postgresql+psycopg://example/aiuditor")
+
+    app = create_app(test_event_sink=event_sink, persist_session=MemoryPersistSession(),
+                     host_lookup=host_lookup, plane_hop=plane_hop, provider_hop=provider_hop)
+    with patch("aiuditor_service.app.create_async_engine", side_effect=RuntimeError("stop at engine")) as engine:
+        with pytest.raises(RuntimeError, match="stop at engine"):
+            async with LifespanManager(app):
+                pass
+        engine.assert_called_once_with(url)
