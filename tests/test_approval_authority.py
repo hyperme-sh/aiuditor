@@ -216,3 +216,44 @@ async def test_missing_http_authority_cannot_use_local_role(monkeypatch):
     with pytest.raises(HTTPException) as error:
         await routes.approver(object(), uuid.uuid4(), 'person', object())
     assert error.value.status_code == 503
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change,expected", [
+    ({"tenant_active": False}, 403),
+    ({"tenant_active": "true"}, 503),
+    ({"request_id": str(uuid.uuid4())}, 503),
+    ({"tenant_id": str(uuid.uuid4())}, 503),
+    ({"version": 2}, 503),
+    ({"status": 307}, 503),
+    ({"status": 503}, 503),
+])
+async def test_revoked_partition_never_opens_store(monkeypatch, tenant_a, change, expected):
+    from aiuditor_service import middleware
+    from conftest import tenant_session_headers
+
+    monkeypatch.setenv("AIUDITOR_TENANCY_PLANE_URL", "https://plane.test")
+    headers = tenant_session_headers(tenant_a)
+    nonces = set()
+
+    def reply(outbound):
+        assert outbound.url.path == "/api/v1/hypermesh/aiuditor/tenant-status"
+        assert outbound.headers["Authorization"] == headers["Authorization"]
+        assert outbound.headers["X-Tenant-ID"] == str(tenant_a)
+        nonce = outbound.url.params["request_id"]
+        nonces.add(nonce)
+        return httpx.Response(change.get("status", 200), json={
+            "version": 1, "tenant_id": str(tenant_a), "request_id": nonce,
+            "tenant_active": True, **change,
+        })
+
+    original = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: original(transport=httpx.MockTransport(reply), **kw))
+    monkeypatch.setattr(middleware, "get_session_maker", lambda: pytest.fail("Unexpected database access"))
+    handler = middleware.AiuditorServiceDbMiddleware(None)
+    for method in ("GET", "POST"):
+        req = Request({"type": "http", "method": method, "path": "/api/v1/aiuditor/connections",
+                       "headers": [(k.lower().encode(), v.encode()) for k, v in headers.items()]})
+        response = await handler.dispatch(req, lambda _: pytest.fail("Unexpected tenant access"))
+        assert response.status_code == expected
+    assert len(nonces) == 2

@@ -14,6 +14,7 @@ from controlplane_tenancy.db_session import (
 )
 from sqlalchemy import event, text
 
+from aiuditor_service.approval_authority import require_active_tenant
 from aiuditor_service.tenant import rls_tenant_id
 
 
@@ -50,6 +51,8 @@ class AiuditorServiceDbMiddleware(BaseHTTPMiddleware):
             return await call_next(request)
         try:
             tid = await asyncio.to_thread(rls_tenant_id, request)
+            if tid is not None:
+                await require_active_tenant(request, tid)
         except HTTPException as exc:
             from starlette.responses import JSONResponse
 

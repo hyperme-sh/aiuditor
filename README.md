@@ -79,6 +79,11 @@ never stamp an unknown revision to force adoption of the standalone chain.
 Container, deployed RLS/witness behavior, hydration and consumer cutover remain
 functional acceptance checks. The GHCR TEST image is built separately from deployment.
 
+Deploy [Plane tenant status](https://github.com/hyperme-sh/plane/pull/318)
+and configure `AIUDITOR_TENANCY_PLANE_URL` before switching traffic. SQL
+requests with tenant-bound JWTs require a live tenant check. Human approvals
+also require `USER_SCOPED_AUTHORITY_REQUIRED=1`.
+
 Set `AIUDITOR_SCHEMA_STARTUP=verify` when a separate owner migration operation
 has installed the image revision or a newer AIuditor revision. This read-only
 check requires the owner tables and version table in the public schema.

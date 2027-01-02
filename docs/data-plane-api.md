@@ -7,6 +7,19 @@ No caller needs a database login. A move to a standalone PostgreSQL server
 uses the same owner schema, migrated data and grants with a new `DATABASE_URL`
 and matching connection settings on AIuditor and its relay.
 
+## Live tenant status
+
+Deploy [Plane tenant status](https://github.com/hyperme-sh/plane/pull/318)
+before this consumer. Set `AIUDITOR_TENANCY_PLANE_URL` to its HTTPS origin
+and supply `AIUDITOR_TENANCY_PLANE_CA_FILE` for a private CA. The SQL
+middleware sends the verified tenant-session or exchange bearer and matching
+tenant ID to `GET /api/v1/hypermesh/aiuditor/tenant-status` with a fresh
+`request_id`. It checks the echoed request ID, version, tenant and active
+status before opening the request session. An inactive tenant receives 403.
+An unavailable or mismatched reply prevents access with 503. Status is checked
+on every request even if the original JWT remains valid after tenant deletion.
+Purpose-authenticated machine routes retain their separate authority checks.
+
 ## Ownership and transactions
 
 [AIuditor's store interface](../src/aiuditor_service/data_plane.py) supplies

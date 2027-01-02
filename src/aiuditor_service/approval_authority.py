@@ -23,6 +23,14 @@ class AuthorityReply(BaseModel):
     allowed: StrictBool
 
 
+class PlaneTenantStatus(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    version: StrictInt
+    request_id: uuid.UUID
+    tenant_id: uuid.UUID
+    tenant_active: StrictBool
+
+
 class PlaneTenantAuthority(BaseModel):
     model_config = ConfigDict(extra="forbid")
     version: StrictInt
@@ -49,7 +57,7 @@ def _https_origin(value: str) -> str:
     return origin
 
 
-async def require_plane_approval(request, tenant: uuid.UUID, subject: str, origin: str):
+async def _plane_fact(request, tenant, origin, path, model, *, params=None):
     try:
         token = bearer_secret(request)
         if not token:
@@ -62,7 +70,8 @@ async def require_plane_approval(request, tenant: uuid.UUID, subject: str, origi
             timeout=8, follow_redirects=False, trust_env=False, verify=context
         ) as client:
             response = await client.get(
-                origin + "/api/v1/hypermesh/aiuditor/tenant-authority",
+                origin + "/api/v1/hypermesh/aiuditor/" + path,
+                params=params,
                 headers={
                     "Authorization": "Bearer " + token,
                     "X-Tenant-ID": str(tenant),
@@ -70,18 +79,35 @@ async def require_plane_approval(request, tenant: uuid.UUID, subject: str, origi
                 },
             )
             if response.status_code in (401, 403):
-                raise HTTPException(
-                    response.status_code,
-                    "Current network or tenant approval authority required",
-                )
-            response.raise_for_status()
-            fact = PlaneTenantAuthority.model_validate(response.json())
-        if fact.version != 1 or fact.tenant_id != tenant or fact.subject != subject:
+                raise HTTPException(response.status_code, "Current tenant authority required")
+            if response.status_code != 200:
+                raise ValueError("Unexpected Plane authority response")
+            fact = model.model_validate(response.json())
+        if fact.version != 1 or fact.tenant_id != tenant:
             raise ValueError("Plane authority response binding differs")
-        if not (fact.tenant_active and fact.member_active and fact.approval_allowed):
-            raise HTTPException(403, "Current network or tenant approval authority required")
+        return fact
     except (OSError, UnicodeError, ValueError, TypeError, httpx.HTTPError, httpx.InvalidURL):
         raise HTTPException(503, "Plane tenant authority is unavailable") from None
+
+
+async def require_active_tenant(request, tenant: uuid.UUID):
+    nonce = uuid.uuid4()
+    fact = await _plane_fact(
+        request, tenant, os.environ.get("AIUDITOR_TENANCY_PLANE_URL", ""),
+        "tenant-status", PlaneTenantStatus, params={"request_id": str(nonce)},
+    )
+    if fact.request_id != nonce:
+        raise HTTPException(503, "Plane tenant authority is unavailable")
+    if not fact.tenant_active:
+        raise HTTPException(403, "Current tenant authority required")
+
+
+async def require_plane_approval(request, tenant: uuid.UUID, subject: str, origin: str):
+    fact = await _plane_fact(request, tenant, origin, "tenant-authority", PlaneTenantAuthority)
+    if fact.subject != subject:
+        raise HTTPException(503, "Plane tenant authority is unavailable")
+    if not (fact.tenant_active and fact.member_active and fact.approval_allowed):
+        raise HTTPException(403, "Current network or tenant approval authority required")
 
 
 async def require_current_approval(request, tenant, subject):

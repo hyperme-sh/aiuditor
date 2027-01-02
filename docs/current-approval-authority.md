@@ -10,12 +10,14 @@ subject with all of `tenant_active`, `member_active` and `approval_allowed`
 set to true. AIuditor reads current facts for each decision without caching.
 Denial or an unavailable Plane stops the decision.
 
-With only `USER_SCOPED_AUTHORITY_REQUIRED=1`, AIuditor uses User's
+The direct User adapter with only `USER_SCOPED_AUTHORITY_REQUIRED=1` uses User's
 `approval.resolve` check directly. Its reply binds nonce, action, tenant and
 subject. Configure `USER_AUTHORITY_URL` and the optional private
 `USER_AUTHORITY_CA_FILE` for User, including organization authority actions.
 Verify the intended approvers under User's scoped policy before switching
-a deployment that relies on legacy auditor-only grants.
+a deployment that relies on legacy auditor-only grants. This adapter alone
+cannot authorize SQL tenant access. Configure Plane for the live partition
+check described in the [data plane API](data-plane-api.md).
 
 The existing local interactive authentication, account classification, witness
 write refusal and human-subject checks still run first. The explicit TEST waiver

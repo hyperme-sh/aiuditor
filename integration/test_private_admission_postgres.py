@@ -38,6 +38,11 @@ async def plane(async_engine, monkeypatch, legacy_directory):
     app.add_middleware(AiuditorServiceDbMiddleware)
     app.include_router(routes.router, prefix="/api/v1")
     tenant = uuid.uuid4()
+
+    async def active(request, bound_tenant):
+        assert bound_tenant == tenant
+
+    monkeypatch.setattr(middleware, "require_active_tenant", active)
     async with maker() as session:
         session.add(Tenant(id=tenant, name=str(tenant), is_active=True))
         await session.commit()

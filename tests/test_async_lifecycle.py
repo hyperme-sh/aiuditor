@@ -99,6 +99,11 @@ async def test_middleware_binds_only_live_credential(monkeypatch, lifecycle, ten
         finally:
             state["db_open"] = False
 
+    async def active(request, tenant):
+        assert tenant == tenant_a and not state.get("db_open", False)
+        state["active_checked"] = True
+
+    monkeypatch.setattr(middleware, "require_active_tenant", active)
     monkeypatch.setattr(middleware, "get_session_maker", lambda: maker)
     request = Request({"type": "http", "method": "GET", "path": "/test", "app": app,
                        "headers": [(k.lower().encode(), v.encode()) for k, v in headers.items()]})
@@ -116,7 +121,8 @@ async def test_middleware_binds_only_live_credential(monkeypatch, lifecycle, ten
             with pytest.raises(HTTPException):
                 await asyncio.to_thread(require_auditor_actor, request)
         from controlplane_tenancy.db_session import get_db_session
-        assert gucs == []  # Routes backed only by the owner store borrow no async backend.
+        assert state.get("active_checked", False) == (blocked is False)
+    assert gucs == []  # Routes backed only by the owner store borrow no async backend.
         sql = get_db_session().sync_session
         sql.execute(text("SELECT 1"))
         sql.commit()
@@ -124,6 +130,7 @@ async def test_middleware_binds_only_live_credential(monkeypatch, lifecycle, ten
         return Response()
 
     await AiuditorServiceDbMiddleware(SimpleNamespace()).dispatch(request, next_handler)
+    assert state.get("active_checked", False) == (blocked is False)
     assert gucs == [("app.current_tenant_id", str(tenant_a) if blocked is False else "", 1)] * 2
     engine.dispose()
     assert len(calls) == 1
