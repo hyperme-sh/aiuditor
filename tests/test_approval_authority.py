@@ -228,12 +228,19 @@ async def test_missing_http_authority_cannot_use_local_role(monkeypatch):
     ({"status": 307}, 503),
     ({"status": 503}, 503),
 ])
-async def test_revoked_partition_never_opens_store(monkeypatch, tenant_a, change, expected):
+@pytest.mark.parametrize("service", [True, False])
+async def test_revoked_partition_never_opens_store(monkeypatch, tenant_a, change, expected, service):
     from aiuditor_service import middleware
     from conftest import tenant_session_headers
 
     monkeypatch.setenv("AIUDITOR_TENANCY_PLANE_URL", "https://plane.test")
     headers = tenant_session_headers(tenant_a)
+    if service:
+        from api.infrastructure.security.api_key_exchange_jwt import mint_api_key_session_jwt
+        token = mint_api_key_session_jwt(
+            key_record_id=uuid.uuid4(), tenant_id=tenant_a, scopes=[], purpose="service",
+        )
+        headers["Authorization"] = "Bearer " + token
     nonces = set()
 
     def reply(outbound):

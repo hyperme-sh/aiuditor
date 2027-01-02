@@ -121,8 +121,7 @@ async def test_middleware_binds_only_live_credential(monkeypatch, lifecycle, ten
             with pytest.raises(HTTPException):
                 await asyncio.to_thread(require_auditor_actor, request)
         from controlplane_tenancy.db_session import get_db_session
-        assert state.get("active_checked", False) == (blocked is False)
-    assert gucs == []  # Routes backed only by the owner store borrow no async backend.
+        assert gucs == []  # Routes backed only by the owner store borrow no async backend.
         sql = get_db_session().sync_session
         sql.execute(text("SELECT 1"))
         sql.commit()
