@@ -69,11 +69,13 @@ def _record(store, tenant, envelope):
     messages = _messages(envelope, count=64, byte_limit=65_536)
     keys = set()
     for message in messages:
-        parts = _message_keys(tenant, message)
-        if not parts and isinstance(message, dict) and message.get('role') in ('user', 'assistant'):
+        # A refusal may include attachments or provider-specific fields that
+        # cannot be attributed to a particular text part on later requests.
+        # Never accept a partial set of keys for such a message.
+        if not _plain(message) or set(message) != {'role', 'content'}:
             store.record_refusals(tenant, None)
             return
-        keys.update(parts)
+        keys.update(_message_keys(tenant, message))
         if len(keys) > 64:
             store.record_refusals(tenant, None)
             return

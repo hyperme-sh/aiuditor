@@ -355,6 +355,15 @@ def _shadow_completed(state, task):
         logger.warning('Shadow review unavailable')
 
 
+async def _record_shadow_refusal(store, tenant_id, envelope):
+    try:
+        async with asyncio.timeout(0.1):
+            await consult_context.remember_refusal(store, tenant_id, envelope)
+    except Exception:
+        store.suppress_consults(tenant_id)
+        logger.warning('Shadow evaluation suppressed after refusal recording failure')
+
+
 async def apply_content_review(
     state: ContentReviewState, *, tenant_id, envelope, verdict, policy_id, rule_flags,
     user_id=None, mode=None,
@@ -366,7 +375,10 @@ async def apply_content_review(
     if mode == ContentReviewMode.OFF:
         return _customer_verdict(verdict, enabled=False), None
     if rollout != ContentReviewMode.OFF and envelope.event == 'upstream_refusal':
-        await consult_context.remember_refusal(state.store, tenant_id, envelope)
+        if rollout == ContentReviewMode.SHADOW:
+            await _record_shadow_refusal(state.store, tenant_id, envelope)
+        else:
+            await consult_context.remember_refusal(state.store, tenant_id, envelope)
         # Still run deterministic screening. A refusal can never trigger a new model call.
         state = ContentReviewState(None, state.store, state.pack)
         return await _apply(state, mode=mode, use_cascade=True, **args)
@@ -563,7 +575,7 @@ async def _apply(
 
     if (not use_cascade and cascade_mode() == ContentReviewMode.SHADOW
             and ai_response is not None and ai_response.status == 'refused'):
-        await consult_context.remember_refusal(state.store, tenant_id, envelope)
+        await _record_shadow_refusal(state.store, tenant_id, envelope)
     if fallback_reason is not None:
         rules_verdict, rules_outcome = _rules_only_verdict(
             heuristic=heuristic,

@@ -140,15 +140,26 @@ class ContentReviewStore:
                 rows = [overflow]
             self._memory.update({self._bucket_key(tenant_id, row.body_key): row for row in rows})
 
+    def suppress_consults(self, tenant_id):
+        # Keep a local, expiring fail-closed marker even if SQL is unavailable.
+        key = self._bucket_key(tenant_id, OVERFLOW_KEY)
+        request_id = uuid.uuid4()
+        expiry = datetime.now(UTC) + self.reuse_window
+        with self._thread_lock:
+            self._memory[key] = StoredContentReview(
+                request_id=request_id, upstream_request_id=request_id, body_key=OVERFLOW_KEY,
+                status='refused', expires_at=expiry, policy_version='refusal',
+                heuristic_version='-', prompt_version='-', model_config_version='-',
+            )
+
     def refusal_keys(self, tenant_id: uuid.UUID, keys: set[str]) -> set[str]:
         now = datetime.now(UTC)
         query = keys | {OVERFLOW_KEY}
-        if self.persist is not None:
-            found = self.persist.active_content_keys(tenant_id, query)
-        else:
-            with self._thread_lock:
-                found = {key for key in query if (row := self._memory.get(self._bucket_key(tenant_id, key)))
-                         and not self._expired(row, now)}
+        with self._thread_lock:
+            found = {key for key in query if (row := self._memory.get(self._bucket_key(tenant_id, key)))
+                     and not self._expired(row, now)}
+        if self.persist is not None and OVERFLOW_KEY not in found:
+            found.update(self.persist.active_content_keys(tenant_id, query))
         return query if OVERFLOW_KEY in found else found
 
     def read(self, tenant_id: uuid.UUID, body_key: str, *, now: datetime | None = None) -> StoredContentReview | None:

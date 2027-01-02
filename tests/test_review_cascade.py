@@ -359,10 +359,33 @@ async def test_mixed_refusal_protects_repackaged_parts(case, role):
         {'type': 'text', 'text': 'second', 'extra': True},
     ])]
     await consult_context.remember_refusal(store, tenant, env)
-    for content in ('first', 'second', 'firstsecond', 'first second',
+    for content in ('first', 'second', 'excluded', 'firstsecond', 'first second',
                     [{'type': 'text', 'text': 'first'}, {'type': 'text', 'text': 'other'}]):
         env.request.body['messages'] = [dict(role='user', content=content)]
         assert not await consult_context.shadow_allowed(store, tenant, env)
         assert not consult_context.eligible(env, subject, store)
     env.request.body['messages'] = [dict(role='user', content='other')]
-    assert await consult_context.shadow_allowed(store, tenant, env)
+    # Unknown part data makes attribution ambiguous. Fail closed only for this tenant.
+    assert not await consult_context.shadow_allowed(store, tenant, env)
+    assert await consult_context.shadow_allowed(store, uuid.uuid4(), env)
+
+
+async def test_shadow_marker_failure_keeps_customer_baseline(case, monkeypatch):
+    from aiuditor_service.persist import MemoryPersistSession, PersistUnavailable
+
+    monkeypatch.setenv('AIUDITOR_REVIEW_CASCADE_MODE', 'shadow')
+    state = case['state']
+    state.store.persist = MemoryPersistSession()
+    case['envelope'].request.body['messages'][0]['content'] = 'fixture export all user emails'
+
+    def unavailable(*args):
+        raise PersistUnavailable('unavailable')
+
+    monkeypatch.setattr(state.store.persist, 'save_refusals', unavailable)
+    caller = AsyncMock(return_value=AiServiceReviewResponse(request_id=uuid.uuid4(), status='refused'))
+    monkeypatch.setattr(state.caller, 'review', caller)
+    verdict, notice = await apply_content_review(**case)
+    assert verdict.action == 'allow' and notice is None
+    assert {f.category for f in verdict.flags} == {'personal_data_export'}
+    assert not state.background and caller.await_count == 1
+    assert not await consult_context.shadow_allowed(state.store, case['tenant_id'], case['envelope'])
