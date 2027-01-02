@@ -49,6 +49,11 @@ def remember_refusal(store, tenant, envelope):
             )
 
 
+def was_refused(store, tenant, envelope):
+    return any(store.read(tenant, _key(tenant, text))
+               for message in _messages(envelope) if (text := _plain(message)))
+
+
 def eligible(envelope, subject, store):
     if subject.local_only or envelope.event != 'review':
         return []
@@ -74,7 +79,9 @@ def eligible(envelope, subject, store):
             allowed = True
         if allowed:
             turns[-1].append({'role': message['role'], 'text': text})
-    if not allowed or not turns:
+    if not turns or not _plain(messages[current]) or set(messages[current]) != {'role', 'content'}:
+        return []
+    if store.read(subject.tenant_id, _key(subject.tenant_id, _plain(messages[current]))):
         return []
     selected = []
     budget = 8000

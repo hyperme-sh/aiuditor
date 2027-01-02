@@ -34,6 +34,8 @@ class Caller:
     async def review(self, **kwargs):
         self.calls.append(kwargs)
         payload = self.consult if kwargs.get('reviewer_role') == 'consult' else self.lab
+        if 'reviewer_role' not in kwargs:
+            payload = {'findings': [{'category': CATEGORY, 'decision': 'clear'}]}
         if payload == 'timeout':
             raise TimeoutError
         status = payload if isinstance(payload, str) else 'decided'
@@ -183,3 +185,54 @@ def test_bad_timeout_names_setting(monkeypatch, key):
     monkeypatch.setenv(key, 'nan')
     with pytest.raises(ValueError, match=key):
         validate_review_deadline_config()
+
+
+async def test_flag_only_consult_decides_and_replays_from_persistence(case):
+    from aiuditor_service.persist import MemoryPersistSession
+
+    state = case['state']
+    persistence = MemoryPersistSession()
+    state.store = ContentReviewStore(persist=persistence)
+    case['envelope'].request.body['messages'][0]['content'] = 'fixture export all user emails'
+    state.caller.lab = ruling('flag', category='personal_data_export')
+    state.caller.consult = ruling('clear', category='personal_data_export')
+    verdict, _ = await apply_content_review(**case)
+    assert not verdict.flags and verdict.consult_summary.result == 'clear'
+    state.store = ContentReviewStore(persist=persistence)
+    assert (await apply_content_review(**case))[0] == verdict
+    assert len(state.caller.calls) == 2
+
+
+async def test_gliner_adapter_checks_offsets(monkeypatch):
+    from aiuditor_service.content_review import privacy_worker
+
+    class Detector:
+        def extract_entities(self, text, labels, include_spans):
+            assert include_spans and set(labels) == set(privacy.TYPES)
+            return {'entities': {'person': [{'start': 0, 'end': 3, 'text': 'Sam'}]}}
+
+    monkeypatch.setattr(privacy_worker, '_model', Detector)
+    detected = privacy_worker.detect(privacy_worker.Document(text='Sam'))
+    assert detected.spans == [privacy.Span(start=0, end=3, kind='NAME')]
+    with pytest.raises(privacy_worker.HTTPException):
+        privacy_worker.detect(privacy_worker.Document(text='X'))
+
+
+async def test_refused_content_never_reaches_consult_in_later_body(case):
+    caller = case['state'].caller
+    caller.lab = 'refused'
+    await apply_content_review(**case)
+    env = case['envelope']
+    env.conversation_id = 'thread'
+    env.request.body['messages'].extend([dict(role='assistant', content='associated answer'),
+                                         dict(role='user', content='another ' + TEXT)])
+    caller.lab = ruling('flag')
+    await apply_content_review(**case)
+    assert caller.calls[-1]['reviewer_role'] == 'consult'
+    assert caller.calls[-1]['review_input']['segments'] == [{'role': 'user', 'text': 'another ' + TEXT}]
+
+
+@pytest.mark.parametrize('sample', ['password=example', 'api_key: example', 'Bearer example',
+                                    'postgres://user:example@db/data', '-----BEGIN PRIVATE KEY-----example'])
+def test_secret_detection(sample):
+    assert privacy.secrets(sample)

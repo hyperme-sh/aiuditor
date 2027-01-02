@@ -9,6 +9,9 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 
+from aiuditor_service.routing_contracts import ConsultSummary
+
+
 class TriggeredSignal(BaseModel):
     model_config = ConfigDict(extra='forbid')
     category: str
@@ -49,9 +52,6 @@ class ReviewFinding(BaseModel):
 class ReviewResult(BaseModel):
     model_config = ConfigDict(extra='forbid')
     findings: list[ReviewFinding]
-
-
-from aiuditor_service.routing_contracts import ConsultSummary
 
 
 class Ruling(BaseModel):

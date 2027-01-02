@@ -355,6 +355,11 @@ def _shadow_completed(state, task):
         logger.warning('Shadow review unavailable')
 
 
+async def _shadow(state, **args):
+    if not consult_context.was_refused(state.store, args['tenant_id'], args['envelope']):
+        await _apply(state, mode=ContentReviewMode.SHADOW, use_cascade=True, **args)
+
+
 async def apply_content_review(
     state: ContentReviewState, *, tenant_id, envelope, verdict, policy_id, rule_flags,
     user_id=None, mode=None,
@@ -365,20 +370,28 @@ async def apply_content_review(
                 rule_flags=rule_flags, user_id=user_id)
     if mode == ContentReviewMode.OFF:
         return _customer_verdict(verdict, enabled=False), None
-    if envelope.event == 'upstream_refusal' and rollout != ContentReviewMode.OFF:
+    if rollout != ContentReviewMode.OFF and envelope.event == 'upstream_refusal':
         consult_context.remember_refusal(state.store, tenant_id, envelope)
-    if rollout == ContentReviewMode.SHADOW:
-        # Do not inherit the HTTP request's database transaction.
-        if len(state.background) < 32 and envelope.event == 'review':
-            task = asyncio.create_task(
-                _apply(state, mode=ContentReviewMode.SHADOW, use_cascade=True, **args),
-                context=contextvars.Context(),
-            )
-            state.background.add(task)
-            task.add_done_callback(lambda done: _shadow_completed(state, done))
-        if mode == ContentReviewMode.SHADOW:
-            return _customer_verdict(verdict, enabled=False), None
-    return await _apply(state, mode=mode, use_cascade=rollout == ContentReviewMode.ENABLED, **args)
+        # Still run deterministic screening. A refusal can never trigger a new model call.
+        state = ContentReviewState(None, state.store, state.pack)
+        return await _apply(state, mode=mode, use_cascade=True, **args)
+    if rollout == ContentReviewMode.OFF:
+        return await _apply(state, mode=mode, use_cascade=False, **args)
+    if mode == ContentReviewMode.ENABLED and rollout == ContentReviewMode.ENABLED:
+        return await _apply(state, mode=mode, use_cascade=True, **args)
+
+    # Finish the baseline first so its refusal cannot race a shadow dispatch.
+    result = (_customer_verdict(verdict, enabled=False), None)
+    if mode == ContentReviewMode.ENABLED:
+        result = await _apply(state, mode=mode, use_cascade=False, **args)
+    if len(state.background) < 32 and result[0].action != 'deny':
+        task = asyncio.create_task(
+            _shadow(state, **args),
+            context=contextvars.Context(),
+        )
+        state.background.add(task)
+        task.add_done_callback(lambda done: _shadow_completed(state, done))
+    return result
 
 
 async def _apply(
@@ -551,6 +564,9 @@ async def _apply(
         fallback_reason = 'no_qualifying_reviewer'
         state.store.finish_upstream(tenant_id, body_key, leader_upstream, rules_only_reason=fallback_reason)
 
+    if (not use_cascade and cascade_mode() == ContentReviewMode.SHADOW
+            and ai_response is not None and ai_response.status == 'refused'):
+        consult_context.remember_refusal(state.store, tenant_id, envelope)
     if fallback_reason is not None:
         rules_verdict, rules_outcome = _rules_only_verdict(
             heuristic=heuristic,
