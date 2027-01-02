@@ -81,3 +81,36 @@ async def test_rules_only_owner_transaction(migrated_postgres, monkeypatch, roll
             assert rows[0]['payload']['outcome'] == 'deny'
     finally:
         engine.dispose()
+
+
+async def test_refusal_batch_persists_and_restart(migrated_postgres):
+    from aiuditor_service.content_review import consult_context
+
+    _, tenant, _ = policy()
+    engine = create_engine(migrated_postgres, pool_size=1, max_overflow=0, pool_timeout=2)
+    try:
+        with engine.begin() as db:
+            db.execute(
+                text('INSERT INTO public.tenants(id, name, is_active) VALUES (:id, :name, true)'),
+                {'id': tenant, 'name': str(tenant)},
+            )
+        persist = SqlPersistSession(sessionmaker(engine))
+        body = envelope()
+        messages = [{'role': 'user', 'content': word} for word in ('one', 'two')]
+        body.request.body = {'messages': messages}
+        await consult_context.remember_refusal(ContentReviewStore(persist=persist), tenant, body)
+        fresh = ContentReviewStore(persist=persist)
+        assert not await consult_context.shadow_allowed(fresh, tenant, body)
+        body.request.body = {'messages': [{'role': 'user', 'content': 'three'}]}
+        assert await consult_context.shadow_allowed(fresh, tenant, body)
+        await consult_context.remember_refusal(fresh, tenant, body)
+        body.request.body = {'messages': [{'role': 'user', 'content': 'four'}]}
+        assert await consult_context.shadow_allowed(fresh, tenant, body)
+        with engine.begin() as db:
+            db.execute(text("SELECT set_config('app.current_tenant_id', :tenant, true)"), {'tenant': str(tenant)})
+            db.execute(text("UPDATE aiuditor_content_reviews SET expires_at=now() WHERE tenant_id=:tenant"),
+                       {'tenant': tenant})
+        body.request.body = {'messages': [{'role': 'user', 'content': 'unrelated'}]}
+        assert await consult_context.shadow_allowed(fresh, tenant, body)
+    finally:
+        engine.dispose()

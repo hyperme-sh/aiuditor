@@ -98,6 +98,7 @@ class ReviewEnvelope(BaseModel):
     request_id: str = Field(min_length=1, max_length=128)
     event: Literal['review', 'upstream_refusal'] = 'review'
     purpose: Literal['renter', 'ir', 'service'] = 'renter'
+    conversation_id: str | None = Field(default=None, min_length=1, max_length=256)
     connection_id: uuid.UUID | None = None
     lease_id: uuid.UUID | None = None
     request: ReviewedRequest
@@ -128,7 +129,14 @@ class ReviewFlag(BaseModel):
     explanation: str = Field(min_length=1, max_length=512)
 
 
+class ConsultSummary(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    result: Literal['clear', 'flag', 'block', 'incomplete']
+    text: str = Field(min_length=1, max_length=512)
+
+
 class ReviewVerdict(BaseModel):
+    consult_summary: ConsultSummary | None = None
     action: Literal['allow', 'deny', 'modify', 'reroute']
     reason: str
     route: RouteConstraint | None = None

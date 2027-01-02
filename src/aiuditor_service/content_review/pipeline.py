@@ -2,21 +2,23 @@
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import logging
 import os
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 
 import httpx
 
-from aiuditor_service.content_review import metrics
+from aiuditor_service.content_review import cascade, consult_context, metrics
 from aiuditor_service.content_review.ai_service import AiServiceReviewClient, ReviewModelCaller
 from aiuditor_service.content_review.contracts import (
     AiServiceReviewResponse,
     HeuristicOutcome,
     ReviewClass,
     ReviewFinding,
+    ReviewResult,
     ReviewSubject,
     RulesOnlyOutcome,
     TriggeredSignal,
@@ -36,6 +38,7 @@ from aiuditor_service.content_review.heuristics import (
 )
 from aiuditor_service.content_review.mode import (
     ContentReviewMode,
+    cascade_mode,
     content_review_mode,
     exposes_flags,
     review_class_for_mode,
@@ -48,6 +51,7 @@ from aiuditor_service.routing_contracts import ReviewEnvelope, ReviewFlag, Revie
 
 logger = logging.getLogger(__name__)
 
+CASCADE_VERSION = 'content-review-cascade-v1'
 PROMPT_VERSION = 'content-review-prompt-v1'
 MODEL_CONFIG_VERSION_ENV = 'AIUDITOR_REVIEW_MODEL_CONFIG_VERSION'
 
@@ -69,6 +73,7 @@ def content_review_scope_key(
     user_id: uuid.UUID | None = None,
     heuristic_sensitivity: int = 0,
     review_class: str | None = None,
+    use_cascade: bool = False,
 ) -> str:
     resolved_pack = pack or bundled_pack()
     heuristic_version, _match_version = version_strings(resolved_pack)
@@ -80,7 +85,8 @@ def content_review_scope_key(
         locality=envelope.routing.locality,
         policy_version=_policy_version(policy_id),
         heuristic_version=heuristic_version,
-        prompt_version=PROMPT_VERSION,
+        conversation_id=envelope.conversation_id,
+        prompt_version=CASCADE_VERSION if use_cascade else PROMPT_VERSION,
         model_config_version=_model_config_version(),
         heuristic_sensitivity=heuristic_sensitivity,
         review_class=review_class or review_class_for_mode(),
@@ -167,6 +173,7 @@ def _review_input(
     *,
     pack: HeuristicPack,
     full_text: str,
+    use_cascade: bool = False,
 ) -> tuple[dict, set[str]]:
     triggered = sorted(triggered, key=lambda signal: pack.categories[signal.category].reviewer_decision != 'block')
     segments, clearable_categories = review_input_segments(
@@ -174,6 +181,7 @@ def _review_input(
         triggered=triggered,
         pack=pack,
         full_text=full_text,
+        max_tokens=1750 if use_cascade else 2000,
     )
     return (
         {
@@ -304,6 +312,7 @@ class ContentReviewState:
     caller: ReviewModelCaller | None
     store: ContentReviewStore
     pack: HeuristicPack | None = None
+    background: set = field(default_factory=set, init=False)
     _blocking: frozenset[str] = frozenset()
     _flagging: frozenset[str] = frozenset()
 
@@ -340,7 +349,55 @@ async def _call_reviewer(
     return AiServiceReviewResponse(request_id=request_id, status='unavailable')
 
 
+def _shadow_completed(state, task):
+    state.background.discard(task)
+    if not task.cancelled() and task.exception() is not None:
+        logger.warning('Shadow review unavailable')
+
+
+async def _evaluate_shadow(state, publish_shadow, **args):
+    _, notice = await _apply(state, mode=ContentReviewMode.SHADOW, use_cascade=True, **args)
+    if notice is not None and publish_shadow is not None:
+        await publish_shadow(notice)
+
+
 async def apply_content_review(
+    state: ContentReviewState, *, tenant_id, envelope, verdict, policy_id, rule_flags,
+    user_id=None, mode=None, publish_shadow=None,
+):
+    mode = mode or content_review_mode()
+    rollout = cascade_mode()
+    args = dict(tenant_id=tenant_id, envelope=envelope, verdict=verdict, policy_id=policy_id,
+                rule_flags=rule_flags, user_id=user_id)
+    if mode == ContentReviewMode.OFF:
+        return _customer_verdict(verdict, enabled=False), None
+    if rollout != ContentReviewMode.OFF and envelope.event == 'upstream_refusal':
+        await consult_context.remember_refusal(state.store, tenant_id, envelope)
+        # Still run deterministic screening. A refusal can never trigger a new model call.
+        state = ContentReviewState(None, state.store, state.pack)
+        return await _apply(state, mode=mode, use_cascade=True, **args)
+    if rollout == ContentReviewMode.OFF:
+        return await _apply(state, mode=mode, use_cascade=False, **args)
+    if mode == ContentReviewMode.ENABLED and rollout == ContentReviewMode.ENABLED:
+        return await _apply(state, mode=mode, use_cascade=True, **args)
+
+    # Finish the baseline first so its refusal cannot race a shadow dispatch.
+    result = (_customer_verdict(verdict, enabled=False), None)
+    if mode == ContentReviewMode.ENABLED:
+        result = await _apply(state, mode=mode, use_cascade=False, **args)
+    if (len(state.background) < 32 and result[0].action != 'deny'
+            and await consult_context.shadow_allowed(state.store, tenant_id, envelope)
+            and len(state.background) < 32):
+        task = asyncio.create_task(
+            _evaluate_shadow(state, publish_shadow, **args),
+            context=contextvars.Context(),
+        )
+        state.background.add(task)
+        task.add_done_callback(lambda done: _shadow_completed(state, done))
+    return result
+
+
+async def _apply(
     state: ContentReviewState,
     *,
     tenant_id: uuid.UUID,
@@ -350,6 +407,7 @@ async def apply_content_review(
     rule_flags: list[ReviewFlag],
     user_id: uuid.UUID | None = None,
     mode: ContentReviewMode | None = None,
+    use_cascade: bool = False,
 ) -> tuple[ReviewVerdict, RulesOnlyNotice | None]:
     resolved_mode = mode or content_review_mode()
     enabled = exposes_flags(resolved_mode)
@@ -363,6 +421,9 @@ async def apply_content_review(
     if assessed.flags is None:
         assessed.flags = []
     deadline_secs = review_deadline_seconds()
+    if not use_cascade:
+        deadline_secs = min(4.0, deadline_secs)
+    deadline = datetime.now(UTC) + timedelta(seconds=deadline_secs)
 
     text = extract_text(envelope.request.body)
     try:
@@ -381,7 +442,7 @@ async def apply_content_review(
         pack=state.pack,
         user_id=user_id,
         heuristic_sensitivity=heuristic.sensitivity,
-        review_class=review_class,
+        review_class=review_class, use_cascade=use_cascade,
     )
     rule_ids = _rule_ids_from_signals(heuristic.triggered)
 
@@ -412,7 +473,7 @@ async def apply_content_review(
 
     policy_version = _policy_version(policy_id)
     heuristic_version, _match_version = version_strings(state.pack)
-    prompt_version = PROMPT_VERSION
+    prompt_version = CASCADE_VERSION if use_cascade else PROMPT_VERSION
     model_version = _model_config_version()
     locality = envelope.routing.locality
     body_key = scope_key
@@ -425,6 +486,8 @@ async def apply_content_review(
     )
 
     triggered_categories = {signal.category for signal in heuristic.triggered}
+    consult_summary = None
+    consult_failed = False
     findings: list[ReviewFinding] = []
     ai_response: AiServiceReviewResponse | None = None
     reviewer_clearable: set[str] | None = None
@@ -444,7 +507,9 @@ async def apply_content_review(
     if cached is not None and state.store.cache_covers_triggered(cached, triggered_categories):
         metrics.REUSE.labels(review_class, cached.status).inc()
         if cached.status == 'decided':
-            findings = state.store.findings_for_replay(
+            consult_summary = cached.consult_summary
+            consult_failed = cached.consult_failed
+            findings = list(cached.findings) if use_cascade else state.store.findings_for_replay(
                 tenant_id=tenant_id, body_key=body_key, triggered_categories=triggered_categories, stored=cached,
             )
         else:
@@ -454,29 +519,33 @@ async def apply_content_review(
     elif state.caller is not None and leader_upstream is not None:
         leader_upstream_id = leader_upstream
         try:
-            deadline = datetime.now(UTC) + timedelta(seconds=deadline_secs)
             review_input, reviewer_clearable = _review_input(
                 heuristic.triggered,
                 envelope.request.body,
                 pack=state.pack,
-                full_text=text,
+                full_text=text, use_cascade=use_cascade,
             )
-            ai_response = await _call_reviewer(
-                state.caller, request_id=leader_upstream_id, review_class=review_class,
-                subject=subject, review_input=review_input, prompt_version=prompt_version,
-                deadline_at=deadline, tenant_id=tenant_id,
-            )
+            params = dict(request_id=leader_upstream_id, review_class=review_class, subject=subject,
+                          review_input=review_input, prompt_version=prompt_version, tenant_id=tenant_id)
+            if use_cascade:
+                ai_response, consult_summary, consult_failed = await cascade.run(
+                    _call_reviewer, state, envelope, deadline=deadline, **params,
+                )
+            else:
+                ai_response = await _call_reviewer(state.caller, deadline_at=deadline, **params)
             if ai_response.status == 'deterministic_only':
                 fallback_reason = _rules_only_reason(ai_response.reason)
             elif ai_response.status == 'decided' and ai_response.result is None:
                 cached = state.store.read(tenant_id, body_key)
                 if cached and cached.status == 'decided' and state.store.cache_covers_triggered(cached, triggered_categories):
-                    findings = [f for f in cached.findings if f.category in triggered_categories]
+                    findings = list(cached.findings)
+                    consult_summary = cached.consult_summary
+                    consult_failed = cached.consult_failed
                 else:
                     ai_response = AiServiceReviewResponse(request_id=leader_upstream_id, status='unavailable')
             elif ai_response.status == 'decided':
-                received = ai_response.result.findings
-                if len(received) == len(triggered_categories) and {f.category for f in received} == triggered_categories:
+                received = ai_response.result.findings if isinstance(ai_response.result, ReviewResult) else []
+                if use_cascade or (len(received) == len(triggered_categories) and {f.category for f in received} == triggered_categories):
                     findings = list(received)
                 else:
                     ai_response = AiServiceReviewResponse(request_id=leader_upstream_id, status='unavailable')
@@ -486,6 +555,7 @@ async def apply_content_review(
             if fallback_reason is None and (ai_response.result is not None or ai_response.status != 'decided'):
                 state.store.store_model_response(
                     tenant_id=tenant_id, body_key=body_key, upstream_request_id=leader_upstream_id,
+                    consult_summary=consult_summary, consult_failed=consult_failed,
                     response=ai_response, policy_version=policy_version, heuristic_version=heuristic_version,
                     prompt_version=prompt_version, model_config_version=model_version,
                 )
@@ -497,6 +567,9 @@ async def apply_content_review(
         fallback_reason = 'no_qualifying_reviewer'
         state.store.finish_upstream(tenant_id, body_key, leader_upstream, rules_only_reason=fallback_reason)
 
+    if (not use_cascade and cascade_mode() == ContentReviewMode.SHADOW
+            and ai_response is not None and ai_response.status == 'refused'):
+        await consult_context.remember_refusal(state.store, tenant_id, envelope)
     if fallback_reason is not None:
         rules_verdict, rules_outcome = _rules_only_verdict(
             heuristic=heuristic,
@@ -525,9 +598,15 @@ async def apply_content_review(
             heuristic.triggered,
             envelope.request.body,
             pack=state.pack,
-            full_text=text,
+            full_text=text, use_cascade=use_cascade,
         )
 
+    if enabled:
+        assessed.consult_summary = consult_summary
+    if consult_failed:
+        combined_rule_flags = merge_flags(combined_rule_flags, flags_from_categories(
+            {'consult_failed'}, scope_key=scope_key, rule_ids={},
+        ))
     cleared = _categories_from_findings(findings, 'clear')
     if reviewer_clearable is not None:
         cleared &= reviewer_clearable
@@ -535,7 +614,8 @@ async def apply_content_review(
     if assessed.flags:
         assessed.flags = [flag for flag in assessed.flags if flag.category not in cleared]
     blocked = _categories_from_findings(findings, 'block') & state._blocking
-    flagged = _categories_from_findings(findings, 'flag') & state._flagging
+    flaggable = state._flagging | (state._blocking if use_cascade else frozenset())
+    flagged = _categories_from_findings(findings, 'flag') & flaggable
     unclear = triggered_categories - cleared - blocked - flagged
 
     deny_reason: str | None = None
@@ -567,6 +647,7 @@ async def apply_content_review(
                 verdict_type(
                     action='deny',
                     reason=deny_reason,
+                    consult_summary=consult_summary,
                     flags=merge_flags(combined_rule_flags) or None,
                 ),
                 None,

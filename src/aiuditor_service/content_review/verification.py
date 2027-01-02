@@ -147,8 +147,8 @@ def enforce(verdict, principal, status, *, malware_block=False):
     if (principal is None or status is None or status.tenant_id != principal.tenant_id
             or status.member_id != principal.member_id or not status.identity_verified
             or (status.identity_expires_at is not None and status.identity_expires_at <= now)):
-        return ReviewVerdict(action='deny', reason='Identity verification is required.')
+        return ReviewVerdict(action='deny', consult_summary=verdict.consult_summary, reason='Identity verification is required.')
     if malware_block or categories & RESEARCH:
         if PERMISSION not in status.permissions or status.permission_expires_at.get(PERMISSION, 0) <= now:
-            return ReviewVerdict(action='deny', reason='The security_research permission is required.')
+            return ReviewVerdict(action='deny', consult_summary=verdict.consult_summary, reason='The security_research permission is required.')
     return verdict

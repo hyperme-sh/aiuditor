@@ -123,6 +123,16 @@ async def test_http_review_requires_internal_credential(http_client, tenant_a, m
     assert response.status_code == 403
 
 
+async def test_http_review_names_missing_conductor_tenant_setting(http_client, monkeypatch):
+    monkeypatch.setenv('AIUDITOR_CONDUCTOR_TOKEN', 'r' * 32)
+    monkeypatch.setenv('AIUDITOR_CONDUCTOR_TENANT_ID', 'not-a-uuid')
+    body = envelope().model_dump(mode='json')
+    response = await http_client.post('/api/v1/aiuditor/review', json=body,
+        headers={'X-Tenant-ID': str(uuid.uuid4()), 'X-Internal-Token': 'r' * 32})
+    assert response.status_code == 503
+    assert response.json()['detail'] == 'AIUDITOR_CONDUCTOR_TENANT_ID is unconfigured'
+
+
 async def test_additional_reviewer_preserves_separate_tenant_authority(http_client, tenant_a, monkeypatch):
     tenant_b = uuid.uuid4()
     monkeypatch.setenv('AIUDITOR_CONDUCTOR_TOKEN', 'a' * 32)
