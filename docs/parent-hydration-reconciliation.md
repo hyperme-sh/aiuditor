@@ -39,7 +39,7 @@ snapshot whose IDs collide with those rows is refused. Review the witness's
 derived rows and configured parent before any separate ownership adoption or
 cache reset. A changed parent or reset export clock also needs explicit
 reconciliation; silently resetting the receipt could revive old authority.
-This PR does not perform live adoption or publish a deployment image.
+Hydration does not perform live adoption or publish a deployment image.
 
 Hydration remains witness-only. It does not authorize grant writes, execute
 violations, approve admissions, certify a model or activate a host. Receipts
