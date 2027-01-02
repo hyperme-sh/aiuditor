@@ -32,7 +32,7 @@ def test_owned_event_factory_rollback_rls_and_retry(isolated_owner_db):
         assert 'users' not in inspect(admin).get_table_names(schema='public')
         assert 'controlplane_events' not in inspect(admin).get_table_names(schema='public')
         source = create_engine(url, connect_args={'options': '-c role=' + role + ' -c search_path=public'})
-        publisher = resolve_event_publisher(service_name='aiuditor', service_bus_connection_string=None, database_url=url)
+        publisher = resolve_event_publisher(service_name='aiuditor', database_url=url)
         assert isinstance(publisher, OwnedOutboxPublisher)
         policy = ApprovalPolicy(id=uuid.uuid4(), tenant_id=tenant, purpose='chat', disposition='hold', created_at=datetime.now(UTC))
 

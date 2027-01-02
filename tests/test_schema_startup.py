@@ -131,7 +131,7 @@ def test_packaged_bundle_retains_frozen_baseline_and_only_owner_chain():
 def test_installed_event_factory_uses_owned_outbox_without_a_legacy_database():
     from api.infrastructure.messaging.tenant_event_publisher import resolve_event_publisher
     from controlplane_events.publisher import OwnedOutboxPublisher
-    publisher = resolve_event_publisher(service_name='aiuditor', service_bus_connection_string=None,
+    publisher = resolve_event_publisher(service_name='aiuditor',
                                         database_url='postgresql://unused@localhost/owner')
     assert isinstance(publisher, OwnedOutboxPublisher)
 

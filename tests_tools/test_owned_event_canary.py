@@ -17,7 +17,7 @@ def test_policy_operation_identity(monkeypatch):
     from owned_event_canary import publish_policy
 
     publisher = resolve_event_publisher(
-        service_name="aiuditor", service_bus_connection_string=None, database_url="postgresql://localhost/unused"
+        service_name="aiuditor", database_url="postgresql://localhost/unused"
     )
     policy = ApprovalPolicy(
         id=uuid.uuid4(), tenant_id=uuid.uuid4(), purpose="chat",
