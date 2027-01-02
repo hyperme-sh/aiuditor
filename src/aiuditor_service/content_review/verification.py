@@ -10,7 +10,8 @@ from urllib.parse import urlsplit
 from uuid import UUID, uuid4
 
 import httpx
-from controlplane_identity.security.service_tokens import configured_client, ServiceUnavailable
+from controlplane_identity.security.service_tokens import configured_client
+from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt
 
 from aiuditor_service.approval_authority import _https_origin
@@ -134,7 +135,7 @@ async def read_status(request, principal: Principal, local: bool) -> Status | No
                 response = await client.post(url, headers={'X-Verification-Platform-Status-Token': token}, json=body)
             response.raise_for_status()
             return Status.model_validate_json(response.content)
-    except (ServiceUnavailable, ValueError, httpx.InvalidURL, OverflowError, httpx.HTTPError, TimeoutError):
+    except (HTTPException, ValueError, httpx.InvalidURL, OverflowError, httpx.HTTPError, TimeoutError):
         return None
 
 

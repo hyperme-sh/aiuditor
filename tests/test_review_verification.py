@@ -249,6 +249,6 @@ async def test_status_pilot_uses_one_deadline_and_no_static_fallback(monkeypatch
     monkeypatch.setattr(v, 'configured_client', factory)
     assert await v.read_status(None, person, False) == expected
     factory.assert_called_once_with('svc-aiuditor', 'AIUDITOR_PRIVATE_KEY')
-    factory.side_effect = v.ServiceUnavailable()
+    factory.side_effect = v.HTTPException(503, "Missing key")
     assert await v.read_status(None, person, False) is None
     assert sent == ['POST']
