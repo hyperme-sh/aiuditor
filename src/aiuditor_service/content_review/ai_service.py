@@ -1,6 +1,7 @@
 """Client for ai-service POST /internal/v1/reviews."""
 from __future__ import annotations
 
+import logging
 import os
 import uuid
 from dataclasses import dataclass
@@ -27,6 +28,7 @@ class ReviewModelCaller(Protocol):
         prompt_version: str,
         deadline_at: datetime | None,
         tenant_id: uuid.UUID,
+        reviewer_role: str | None = None,
     ) -> AiServiceReviewResponse:
         pass
 
@@ -42,6 +44,12 @@ class AiServiceReviewClient:
         base = (os.environ.get('AI_SERVICE_URL') or os.environ.get('AIUDITOR_AI_SERVICE_URL') or '').strip().rstrip('/')
         token = (os.environ.get('AIUDITOR_AI_SERVICE_TOKEN') or os.environ.get('AI_SERVICE_TOKEN') or '').strip()
         if not base or len(token) < 32:
+            missing = []
+            if not base:
+                missing.append('AI_SERVICE_URL / AIUDITOR_AI_SERVICE_URL')
+            if len(token) < 32:
+                missing.append('AIUDITOR_AI_SERVICE_TOKEN / AI_SERVICE_TOKEN')
+            logging.getLogger(__name__).warning('Missing or invalid review settings: %s', ', '.join(missing))
             return None
         return cls(base_url=base, token=token)
 
@@ -55,6 +63,7 @@ class AiServiceReviewClient:
         prompt_version: str,
         deadline_at: datetime | None,
         tenant_id: uuid.UUID,
+        reviewer_role: str | None = None,
     ) -> AiServiceReviewResponse:
         body = {
             'request_id': str(request_id),
@@ -62,12 +71,14 @@ class AiServiceReviewClient:
             'subject': subject.model_dump(mode='json'),
             'input': {'review_input': review_input, 'prompt_version': prompt_version},
         }
+        if reviewer_role:
+            body['reviewer_role'] = reviewer_role
         if deadline_at is not None:
             body['deadline_at'] = deadline_at.astimezone().isoformat()
         headers = {'Authorization': f'Bearer {self.token}', 'X-Tenant-ID': str(tenant_id)}
         url = f'{self.base_url}/internal/v1/reviews'
         if deadline_at is not None:
-            remaining = max(1.0, (deadline_at.astimezone(UTC) - datetime.now(UTC)).total_seconds())
+            remaining = max(0.001, (deadline_at.astimezone(UTC) - datetime.now(UTC)).total_seconds())
         else:
             remaining = 4.0
         timeout = httpx.Timeout(remaining, connect=min(2.0, remaining))

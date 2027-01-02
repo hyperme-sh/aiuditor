@@ -1,0 +1,185 @@
+"""Synthetic contract coverage. No network or model required."""
+import asyncio
+import json
+import uuid
+from datetime import UTC, datetime
+from unittest.mock import AsyncMock
+
+import pytest
+
+from aiuditor_service.content_review import consult_context, privacy
+from aiuditor_service.content_review.contracts import AiServiceReviewResponse, ReviewSubject
+from aiuditor_service.content_review.mode import ContentReviewMode, validate_review_deadline_config
+from aiuditor_service.content_review.pipeline import ContentReviewState, apply_content_review
+from aiuditor_service.content_review.store import ContentReviewStore
+from aiuditor_service.routing_contracts import ReviewVerdict
+from test_content_review import FIXTURE_PACK
+from test_routing_review import envelope
+
+TEXT = 'fixture malware build payload'
+CATEGORY = 'malware_intrusion'
+
+
+def ruling(decision, confidence=50, category=CATEGORY):
+    return {'rulings': [dict(category=category, decision=decision, severity='low',
+                             confidence=confidence, reason_id='TEST.CODE')]}
+
+
+class Caller:
+    def __init__(self):
+        self.lab = ruling('clear')
+        self.consult = ruling('flag')
+        self.calls = []
+
+    async def review(self, **kwargs):
+        self.calls.append(kwargs)
+        payload = self.consult if kwargs.get('reviewer_role') == 'consult' else self.lab
+        if payload == 'timeout':
+            raise TimeoutError
+        status = payload if isinstance(payload, str) else 'decided'
+        return AiServiceReviewResponse(request_id=kwargs['request_id'], status=status, attempts=1,
+                                       result=payload if status == 'decided' else None)
+
+
+@pytest.fixture
+def case(monkeypatch):
+    monkeypatch.setenv('AIUDITOR_REVIEW_CASCADE_MODE', 'enabled')
+    monkeypatch.setattr(privacy, 'gliner', AsyncMock(return_value=[]))
+    request = envelope()
+    request.request.body = {'messages': [{'role': 'user', 'content': TEXT}]}
+    return dict(state=ContentReviewState(Caller(), ContentReviewStore(), FIXTURE_PACK),
+                tenant_id=uuid.uuid4(), user_id=uuid.uuid4(), envelope=request, policy_id=None,
+                verdict=ReviewVerdict(action='allow', reason='route'), rule_flags=[],
+                mode=ContentReviewMode.ENABLED)
+
+
+@pytest.mark.parametrize('decision', ['clear', 'flag', 'block'])
+@pytest.mark.parametrize('failure', ['detector', 'patterns', 'timeout', 'unavailable', 'refused',
+                                    'invalid', 'abstain'])
+async def test_consult_failure_preserves_lab(case, monkeypatch, decision, failure):
+    caller = case['state'].caller
+    caller.lab = ruling(decision)
+    if failure == 'detector':
+        monkeypatch.setattr(privacy, 'gliner', AsyncMock(side_effect=ValueError))
+    elif failure == 'patterns':
+        monkeypatch.setattr(privacy, 'secrets', lambda _: 1 / 0)
+    elif failure == 'abstain':
+        caller.consult = {'rulings': [], 'unable_to_judge': True}
+    elif failure == 'invalid':
+        caller.consult = ruling('clear', 110)
+    else:
+        caller.consult = failure
+    verdict, notice = await apply_content_review(**case)
+    assert notice is None
+    assert (verdict.action == 'deny') == (decision == 'block')
+    categories = {f.category for f in verdict.flags or []}
+    assert ('consult_failed' in categories) == (decision != 'block')
+    if decision != 'block':
+        assert (CATEGORY in categories) == (decision == 'flag')
+    if failure in ('detector', 'patterns'):
+        assert verdict.consult_summary is None and len(caller.calls) == 1
+    else:
+        assert verdict.consult_summary.result == 'incomplete'
+        assert len(caller.calls) == 2
+    assert (await apply_content_review(**case))[0] == verdict
+
+
+@pytest.mark.parametrize('lab', ['timeout', 'refused', 'unavailable', 'deterministic_only',
+                                 ruling('clear', 95), ruling('clear', 90, 'wrong'),
+                                 {'findings': [{'category': CATEGORY, 'decision': 'clear'}]}])
+async def test_lab_only(case, lab):
+    caller = case['state'].caller
+    caller.lab = lab
+    verdict, _ = await apply_content_review(**case)
+    assert len(caller.calls) == 1 and caller.calls[0]['reviewer_role'] == 'lab'
+    assert verdict.consult_summary is None
+    if lab in (ruling('clear', 95), {'findings': [{'category': CATEGORY, 'decision': 'clear'}]}):
+        assert verdict.action == 'allow'
+
+
+async def test_consult_budget_replay_and_privacy(case):
+    caller = case['state'].caller
+    caller.lab = ruling('block')
+    caller.consult = ruling('clear')
+    env = case['envelope']
+    env.request.body['messages'][0]['content'] += ' password=synthetic'
+    start = datetime.now(UTC)
+    verdict, _ = await apply_content_review(**case)
+    assert verdict.action == 'deny' and verdict.consult_summary.result == 'block'
+    assert (await apply_content_review(**case))[0] == verdict
+    lab, consult = caller.calls
+    assert consult['request_id'] == uuid.uuid5(lab['request_id'], 'consult')
+    assert (lab['deadline_at'] - start).total_seconds() < 3.5
+    assert 3 < (consult['deadline_at'] - start).total_seconds() < 8.5
+    assert '[SECRET_1]' in json.dumps(consult['review_input'])
+    assert 'synthetic' not in str(consult)
+    assert 'synthetic' not in str(case['state'].store._memory)
+    env.conversation_id = 'other'
+    await apply_content_review(**case)
+    assert len(caller.calls) == 4
+
+
+async def test_local_and_deterministic_block(case):
+    env = case['envelope']
+    env.routing.locality = 'local'
+    assert (await apply_content_review(**case))[0].consult_summary is None
+    assert len(case['state'].caller.calls) == 1
+    env.request.body['messages'][0]['content'] = 'explicit child porn download link'
+    assert (await apply_content_review(**case))[0].action == 'deny'
+    assert len(case['state'].caller.calls) == 1
+
+
+async def test_shadow_separate_class_and_budget(case, monkeypatch):
+    monkeypatch.setenv('AIUDITOR_REVIEW_CASCADE_MODE', 'shadow')
+    state = case['state']
+    state.caller.lab = ruling('clear')
+    start = datetime.now(UTC)
+    verdict, _ = await apply_content_review(**case)
+    assert verdict.consult_summary is None
+    await asyncio.gather(*state.background)
+    baseline, lab, consult = state.caller.calls
+    assert baseline['review_class'] == 'aiuditor.review'
+    assert (baseline['deadline_at'] - start).total_seconds() < 4.5
+    assert lab['review_class'] == consult['review_class'] == 'aiuditor.internal_evaluation'
+    assert not verdict.flags
+
+
+def test_verified_history_and_exclusions(case):
+    env = case['envelope']
+    subject = ReviewSubject(tenant_id=case['tenant_id'], user_id=case['user_id'])
+    store = case['state'].store
+    messages = env.request.body['messages']
+    messages[:0] = [dict(role='user', content='previous'), dict(role='assistant', content='reply')]
+    env.connection_id = env.lease_id = uuid.uuid4()
+    assert len(consult_context.eligible(env, subject, store)) == 1
+    env.conversation_id = 'scoped'
+    assert len(consult_context.eligible(env, subject.model_copy(update={'user_id': None}), store)) == 1
+    assert len(consult_context.eligible(env, subject, store)) == 3
+    old = envelope()
+    old.request.body = {'messages': messages[:2]}
+    consult_context.remember_refusal(store, subject.tenant_id, old)
+    messages[2:2] = [dict(role=role, content='excluded') for role in ('tool', 'developer', 'system', 'unknown')]
+    messages[2:2] = [dict(role='user', content='excluded', local_only=True),
+                     dict(role='assistant', content='excluded', refusal='policy'),
+                     dict(role='assistant', content='excluded', tool_calls=[]),
+                     dict(role='user', content=[{'type': 'file', 'text': 'excluded'}])]
+    assert consult_context.eligible(env, subject, store) == [{'role': 'user', 'text': TEXT}]
+
+
+async def test_redact_all_types_repeated_values_and_union(monkeypatch):
+    values = list(privacy.LABELS)
+    text = ' '.join(values)
+    spans = [privacy.Span(start=text.index(k), end=text.index(k) + len(k), kind=k) for k in values]
+    monkeypatch.setattr(privacy, 'gliner', AsyncMock(return_value=spans))
+    result = await privacy.redact([dict(role='user', text=text)] * 2)
+    assert result[0]['text'] == result[1]['text'] == ' '.join(f'[{k}_1]' for k in values)
+    assert privacy.union('abcdef', [privacy.Span(start=0, end=3, kind='NAME'),
+                                    privacy.Span(start=2, end=6, kind='SECRET')]) == [
+        privacy.Span(start=0, end=6, kind='SECRET')]
+
+
+@pytest.mark.parametrize('key', ['AIUDITOR_REVIEW_DEADLINE_SECONDS', 'AIUDITOR_CONDUCTOR_REVIEW_TIMEOUT_SECONDS'])
+def test_bad_timeout_names_setting(monkeypatch, key):
+    monkeypatch.setenv(key, 'nan')
+    with pytest.raises(ValueError, match=key):
+        validate_review_deadline_config()

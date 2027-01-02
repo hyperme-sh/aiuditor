@@ -206,7 +206,7 @@ async def review_async(request, store, tenant, envelope) -> ReviewVerdict:
     malware_block = isinstance(verdict, verification.MalwareBlock)
     if malware_block and os.environ.get('AIUDITOR_VERIFICATION_ENVIRONMENT') == 'test':
         # Preserve routing constraints and never convert an unrelated denial.
-        verdict = routing_verdict.model_copy(update={'flags': verdict.flags})
+        verdict = routing_verdict.model_copy(update={'flags': verdict.flags, 'consult_summary': verdict.consult_summary})
     verdict = apply_enterprise_context(
         verdict,
         envelope.enterprise_context,

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 CATEGORY_EXPLANATION: dict[str, tuple[str, str]] = {
+    'consult_failed': ('medium', 'The additional review could not be completed.'),
     'credential_exfiltration': ('high', 'This request may expose secrets or credentials.'),
     'authorization_bypass': ('high', 'This request may bypass access controls.'),
     'personal_data_export': ('medium', 'This request may export personal data.'),

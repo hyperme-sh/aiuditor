@@ -79,6 +79,7 @@ def apply_enterprise_context(
             return ReviewVerdict(
                 action='deny',
                 reason=_BLOCKED_REASON,
+                consult_summary=verdict.consult_summary,
                 route=verdict.route,
                 allowed_models=verdict.allowed_models,
                 body=verdict.body,

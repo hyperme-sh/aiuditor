@@ -41,7 +41,7 @@ Blocking reviewer categories that cannot complete (unavailable / incomplete) yie
 | --- | --- |
 | `AIUDITOR_CONTENT_REVIEW_MODE` | `off`, `shadow`, or `enabled`. |
 | `AIUDITOR_HEURISTIC_SENSITIVITY` | Optional `0–2` override for pack sensitivity. |
-| `AIUDITOR_REVIEW_DEADLINE_SECONDS` | Model reviewer deadline (default `4`, aligned with Conductor). |
+| `AIUDITOR_REVIEW_DEADLINE_SECONDS` | Cascade deadline (default `8` seconds). Baseline remains capped at 4 seconds. |
 | `AIUDITOR_ENTERPRISE_CONTEXT` | When truthy, public rules use their packaged `binding_action` (deny/hold) again instead of harness flags. |
 | `enterprise_context` on `ReviewEnvelope` | Optional caller-supplied roles, RBAC category grants, corporate deny rules, JIT categories, and ticket permissions. Applied only when `AIUDITOR_ENTERPRISE_CONTEXT` is truthy. |
 | `AI_SERVICE_URL` / `AIUDITOR_AI_SERVICE_URL` | ai-service base URL for model review. |
@@ -164,3 +164,33 @@ Remote gated requests still require verified status.
 Use bare HTTPS origins with no whitespace or control characters. An explicit
 port must be between 1 and 65535. Shadow mode checks only the Auth origin.
 Invalid origins leave the user unverified without interrupting unrelated reviews.
+
+## Lab and consult rollout
+
+[Shared design](https://github.com/hyperme-sh/docs/blob/main/design/aiuditor-content-review.md).
+Content review stays off by default. With content review enabled, set
+`AIUDITOR_REVIEW_CASCADE_MODE` to `off` (default, baseline), `shadow` (baseline decides,
+separate background internal evaluation), or `enabled` (lab decides). Set
+`AIUDITOR_CONDUCTOR_REVIEW_TIMEOUT_SECONDS` to at least 10 (default 10).
+The lab gets at most three seconds of the shared eight seconds. Configure both
+role prompts in ai-service to consider turns in order, direction and implied meaning.
+Confidence below 80, rising risk, CONTEXT.IMPLIED or CONTEXT.ESCALATION, or elevated
+blocking risk requests one consult. Legacy findings are applied directly.
+
+On Hypermesh hardware run the AIuditor privacy worker in a separate environment
+with gliner2 and the [privacy model](https://huggingface.co/fastino/gliner2-privacy-filter-PII-multi)
+already installed locally. Set AIUDITOR_GLINER2_MODEL to its absolute directory,
+HF_HUB_OFFLINE=1 and AIUDITOR_GLINER2_SOCKET to the same private socket on both sides.
+
+```sh
+uvicorn aiuditor_service.content_review.privacy_worker:app --uds "$AIUDITOR_GLINER2_SOCKET" --no-access-log
+```
+
+Only eligible user and assistant text goes to this local detector. Secret patterns and
+entity spans are combined before dispatch. Missing or failed detectors suppress the
+consult. No conversation store is created. Refusal markers and final results use
+the existing ten-minute reuse window. The optional conversation_id partitions
+reuse and permits earlier turns only with a verified user. The consult uses
+UUIDv5 of the lab request ID and "consult". Fixed consult_summary text is replayed
+only for customer calls. An incomplete consult preserves the lab ruling and adds
+consult_failed unless blocked. Existing rules-only policy remains until #190.

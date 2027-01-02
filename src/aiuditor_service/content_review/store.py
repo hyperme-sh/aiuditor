@@ -27,6 +27,7 @@ def body_cache_key(
     model_config_version: str,
     heuristic_sensitivity: int,
     review_class: str,
+    conversation_id: str | None = None,
 ) -> str:
     canonical = json.dumps(body, sort_keys=True, separators=(',', ':'))
     digest = hashlib.sha256(
@@ -43,6 +44,7 @@ def body_cache_key(
                 model_config_version,
                 f'sensitivity:{heuristic_sensitivity}',
                 f'review_class:{review_class}',
+                *([f'conversation:{conversation_id}'] if conversation_id else []),
             ],
             separators=(',', ':'),
         ).encode(),
@@ -191,6 +193,8 @@ class ContentReviewStore:
         heuristic_version: str,
         prompt_version: str,
         model_config_version: str,
+        consult_summary=None,
+        consult_failed: bool = False,
         now: datetime | None = None,
     ) -> StoredContentReview:
         stamp = now or datetime.now(UTC)
@@ -200,6 +204,8 @@ class ContentReviewStore:
             upstream_request_id=upstream_request_id,
             body_key=body_key,
             findings=findings,
+            consult_summary=consult_summary,
+            consult_failed=consult_failed,
             status=response.status,
             reason=None,  # Upstream diagnostics may contain request content.
             expires_at=stamp + self.reuse_window,
