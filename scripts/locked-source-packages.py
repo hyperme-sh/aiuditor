@@ -1,4 +1,4 @@
-"""Require runtime wheels for dependencies outside locked owner sources."""
+"""Select only the local project and revision-bound owner packages for source builds."""
 
 from pathlib import Path
 import re
@@ -10,6 +10,5 @@ packages = []
 for package in lock["package"]:
     source = package["source"]
     if source == {"editable": "."} or owner_git.fullmatch(source.get("git", "")):
-        continue
-    packages.append(package["name"])
+        packages.append(package["name"])
 print(" ".join(packages))

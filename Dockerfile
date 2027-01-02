@@ -6,9 +6,9 @@ ENV UV_HTTP_TIMEOUT=120
 RUN apk add --no-cache git ca-certificates
 COPY pyproject.toml uv.lock LICENSE NOTICE ./
 COPY src src
-COPY scripts/locked-wheel-packages.py /tmp/locked-wheel-packages.py
-RUN wheel_packages="$(python /tmp/locked-wheel-packages.py)" \
-    && UV_NO_BUILD_PACKAGE="$wheel_packages" uv sync --frozen --no-dev --no-editable
+COPY scripts/locked-source-packages.py /tmp/locked-source-packages.py
+RUN source_packages="$(python /tmp/locked-source-packages.py)" \
+    && UV_NO_BINARY_PACKAGE="$source_packages" uv sync --no-build --frozen --no-dev --no-editable
 RUN --network=none uv pip check --python .venv/bin/python
 RUN rm -rf /app/.venv/share/jupyter
 RUN --network=none .venv/bin/python -c "import aiuditor_service.app"
