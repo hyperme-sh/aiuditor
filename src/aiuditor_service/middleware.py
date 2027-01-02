@@ -55,12 +55,15 @@ class AiuditorServiceDbMiddleware(BaseHTTPMiddleware):
             tid = await asyncio.to_thread(rls_tenant_id, request)
             if tid is not None:
                 await require_active_tenant(request, tid)
+                request.state.live_tenant_id = tid
             elif (request.headers.get("X-Tenant-ID")
                   and not request.url.path.startswith("/api/v1/aiuditor/machine/")
                   and request_has_internal_token(request, os.getenv("AIUDITOR_INTERNAL_TOKEN", ""))):
                 from aiuditor_service.approvals import require_hold_actor
 
-                await require_service_tenant(require_hold_actor(request))
+                service_tenant = require_hold_actor(request)
+                await require_service_tenant(service_tenant)
+                request.state.live_tenant_id = service_tenant
         except HTTPException as exc:
             from starlette.responses import JSONResponse
 

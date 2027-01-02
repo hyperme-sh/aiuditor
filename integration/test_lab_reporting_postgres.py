@@ -88,6 +88,8 @@ async def test_purpose_route_owns_real_tenant_transaction(reporter_db,monkeypatc
     from aiuditor_service.role import AiuditorRole
     _,engine,tid,_=reporter_db
     monkeypatch.setenv('AIUDITOR_LAB_REPORT_KEY',KEY)
+    from unittest.mock import AsyncMock
+    monkeypatch.setattr(routes, "require_service_tenant", AsyncMock(return_value=None))
     def forbidden():raise AssertionError('Lab authority fell back to generic credential middleware')
     monkeypatch.setattr(middleware,'get_session_maker',forbidden)
     async def forbidden_publication(*args, **kwargs):

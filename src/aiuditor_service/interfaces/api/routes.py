@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 
+from aiuditor_service.approval_authority import require_service_tenant
 from aiuditor_service.lab_reporting import LabReport
 from aiuditor_service.domain.models import AccountingContract, AccountingAllocation
 
@@ -955,6 +956,7 @@ async def fulfill_accounting_contract(request: Request) -> Contract:
     from aiuditor_service.accounting import authenticated_commit, apply_commit
     require_grant_write(role_from_request(request))
     event = await authenticated_commit(request)
+    await require_service_tenant(event.tenant_id)
     row = apply_commit(_contracts(request), event)
     await publish_contract(request, tenant_id=event.tenant_id,
                            event_type=CONTRACT_FULFILLED_V1, contract=row)
@@ -1051,6 +1053,7 @@ async def record_envelope(request: Request, body: LabReport, response: Response)
     from aiuditor_service.lab_reporting import authenticate
     from sqlalchemy.exc import SQLAlchemyError
     now = await authenticate(request, body)
+    await require_service_tenant(body.tenant_id)
     try:
         row, fresh = _envelopes(request).persist.accept_lab_report(body, now)
     except SQLAlchemyError:
@@ -1074,6 +1077,8 @@ async def list_envelopes(
     measurement_protocol: MeasurementProtocol = LEGACY_MEASUREMENT_PROTOCOL,
 ) -> list[ClassEnvelope]:
     tenant_id = await asyncio.to_thread(require_program_reader, request)
+    if getattr(request.state, "live_tenant_id", None) != tenant_id:
+        await require_service_tenant(tenant_id)
     return _envelopes(request).list_for(
         tenant_id, class_id=class_id, measurement_protocol=measurement_protocol,
     )
@@ -1162,6 +1167,8 @@ async def list_suite_members(
     class_id: str | None = Query(default=None),
 ) -> list[SuiteMember]:
     tenant_id = await asyncio.to_thread(require_program_reader, request)
+    if getattr(request.state, "live_tenant_id", None) != tenant_id:
+        await require_service_tenant(tenant_id)
     return _suite(request).list_for(tenant_id, class_id=class_id)
 
 
@@ -1256,6 +1263,7 @@ async def report_admission_sandbox(request: Request, admission_id: uuid.UUID) ->
     body, now = await authenticated_report(request)
     if body.admission_id != admission_id:
         raise HTTPException(409, "Lab report admission mismatch")
+    await require_service_tenant(body.tenant_id)
     return await asyncio.to_thread(persist_report, _admissions(request).persist, body, now)
 
 
@@ -1507,6 +1515,7 @@ from aiuditor_service.routing_review import review_async, require_reviewer
 @router.post('/review', response_model=ReviewVerdict, response_model_exclude_none=True)
 async def review_conductor(request: Request, body: ReviewEnvelope) -> ReviewVerdict:
     tenant = require_reviewer(request)
+    await require_service_tenant(tenant)
     return await review_async(request, _policies(request), tenant, body)
 
 
@@ -1520,4 +1529,5 @@ async def read_deterministic_policy(
     body: DeterministicPolicyRequest,
 ) -> DeterministicPolicyVerdict:
     tenant = require_ai_service_policy_reader(request)
+    await require_service_tenant(tenant)
     return evaluate_deterministic_policy(_policies(request), tenant, body)

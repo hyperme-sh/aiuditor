@@ -23,6 +23,8 @@ async def test_rules_only_owner_transaction(migrated_postgres, monkeypatch, roll
     monkeypatch.setenv('AIUDITOR_CONTENT_REVIEW_MODE', 'enabled')
     policies, tenant, _ = policy()
     monkeypatch.setattr(routes, 'require_reviewer', lambda request: tenant)
+    from unittest.mock import AsyncMock
+    monkeypatch.setattr(routes, "require_service_tenant", AsyncMock(return_value=None))
     engine = create_engine(migrated_postgres, pool_size=1, max_overflow=0, pool_timeout=2)
     persist = SqlPersistSession(sessionmaker(engine, expire_on_commit=False))
     stages = []

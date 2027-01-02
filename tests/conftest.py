@@ -84,6 +84,8 @@ def app(event_sink, host_lookup, plane_hop, provider_hop, monkeypatch):
     monkeypatch.setenv("AIUDITOR_TENANCY_PLANE_URL", "https://plane.test")
     monkeypatch.setattr(approval_authority, "require_plane_approval", active_member)
     from aiuditor_service.app import create_app
+    from unittest.mock import AsyncMock
+    monkeypatch.setattr("aiuditor_service.interfaces.api.routes.require_service_tenant", AsyncMock(return_value=None))
 
     return create_app(
         test_event_sink=event_sink,

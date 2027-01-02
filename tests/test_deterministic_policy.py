@@ -267,3 +267,26 @@ async def test_route_skips_model_calls(http_client, tenant_a, monkeypatch):
     )
     assert response.status_code == 200
     called.assert_not_called()
+
+async def test_reader_rechecks_tenant_before_loading_policy(http_client, monkeypatch):
+    from aiuditor_service.interfaces.api import routes
+    from fastapi import HTTPException
+    from unittest.mock import Mock
+
+    monkeypatch.setenv('AIUDITOR_AI_SERVICE_READER_TOKEN', 's' * 32)
+    store, tenant = policy_row()
+    body = request_for(tenant).model_dump(mode='json')
+    status = AsyncMock(side_effect=[None, HTTPException(403), HTTPException(503)])
+    read = Mock(return_value=store)
+    monkeypatch.setattr(routes, 'require_service_tenant', status)
+    monkeypatch.setattr(routes, '_policies', read)
+    path = '/api/v1/aiuditor/deterministic-policy'
+    invalid = await http_client.post(path, json=body, headers=_reader_headers(tenant, token='missing'))
+    assert invalid.status_code == 401
+    status.assert_not_awaited()
+    for expected in (200, 403, 503):
+        result = await http_client.post(path, json=body, headers=_reader_headers(tenant))
+        assert result.status_code == expected
+        status.assert_awaited_with(tenant)
+    assert status.await_count == 3
+    read.assert_called_once()

@@ -57,3 +57,8 @@ Events HTTP relay reads the owner database with the AIuditor producer
 credential configured separately for delivery to Data Plane 2 at `POST /events`.
 A failed delivery keeps the original event ID for retry. The receiver does
 not read the AIuditor database. No database creation sidecar is needed.
+
+Dedicated AI-service and Conductor reads, program readers, signed accounting
+commits and lab reports validate their own credentials and tenant binding
+before checking current status. A valid service credential alone cannot load
+an inactive tenant's policy or preserve access to its grants.
