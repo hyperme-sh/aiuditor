@@ -11,12 +11,12 @@ def size(payload):
     return len(json.dumps(payload, ensure_ascii=False, separators=(',', ':')))
 
 
-def _messages(envelope):
+def _messages(envelope, *, count=32, byte_limit=32_768):
     messages = envelope.request.body.get('messages')
-    if not isinstance(messages, list) or len(messages) > 32:
+    if not isinstance(messages, list) or len(messages) > count:
         return []
     # Stream the size check before concatenating parts or hashing text.
-    remaining = 32_768
+    remaining = byte_limit
     for chunk in json.JSONEncoder(ensure_ascii=False).iterencode(messages):
         if len(chunk) > remaining:
             return []
@@ -46,12 +46,14 @@ def _key(tenant, text):
 
 
 def _record(store, tenant, envelope):
-    # Outbound caps must not discard refused turns that can reappear in a smaller body.
-    messages = envelope.request.body.get('messages')
-    if isinstance(messages, list):
-        keys = {_key(tenant, text) for message in messages
-                if (text := _plain(message)) and len(text) <= 8000}
-        store.record_refusals(tenant, keys)
+    # Use a larger, still fixed, recording budget. A single overflow marker
+    # suppresses the whole tenant's consults until this refusal would expire.
+    messages = _messages(envelope, count=64, byte_limit=65_536)
+    if not messages:
+        store.record_refusals(tenant, None)
+        return
+    keys = {_key(tenant, text) for message in messages if (text := _plain(message))}
+    store.record_refusals(tenant, keys)
 
 
 async def remember_refusal(store, tenant, envelope):

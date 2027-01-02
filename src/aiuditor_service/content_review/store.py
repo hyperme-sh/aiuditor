@@ -11,6 +11,8 @@ from datetime import UTC, datetime, timedelta
 
 from aiuditor_service.content_review.contracts import AiServiceReviewResponse, ReviewFinding, StoredContentReview
 
+REFUSAL_LIMIT = 1024
+OVERFLOW_KEY = hashlib.sha256(b'aiuditor:refusal-overflow:v1').hexdigest()
 DEFAULT_REUSE_WINDOW = timedelta(minutes=10)
 
 
@@ -114,29 +116,40 @@ class ContentReviewStore:
 
     def record_refusals(self, tenant_id, keys):
         stamp = datetime.now(UTC)
-        rows = []
-        for key in sorted(keys):
+
+        def marker(key):
             request_id = uuid.uuid4()
-            rows.append(StoredContentReview(
+            return StoredContentReview(
                 request_id=request_id, upstream_request_id=request_id, body_key=key, status='refused',
                 expires_at=stamp + self.reuse_window, policy_version='refusal', heuristic_version='-',
                 prompt_version='-', model_config_version='-',
-            ))
-        if rows:
-            self.evict_expired(now=stamp)
-            with self._thread_lock:
-                self._memory.update({self._bucket_key(tenant_id, row.body_key): row for row in rows})
-            if self.persist is not None:
-                self.persist.save_refusals(tenant_id, rows)
+            )
+
+        overflow = marker(OVERFLOW_KEY)
+        rows = [overflow] if keys is None or len(keys) > 64 else [marker(key) for key in sorted(keys)]
+        if not rows:
+            return
+        if self.persist is not None:
+            self.persist.save_refusals(tenant_id, rows, overflow, REFUSAL_LIMIT)
+            return
+        self.evict_expired(now=stamp)
+        with self._thread_lock:
+            active = {key for (tenant, key), row in self._memory.items()
+                      if tenant == str(tenant_id) and row.policy_version == 'refusal'}
+            if len(active | {row.body_key for row in rows}) > REFUSAL_LIMIT:
+                rows = [overflow]
+            self._memory.update({self._bucket_key(tenant_id, row.body_key): row for row in rows})
 
     def refusal_keys(self, tenant_id: uuid.UUID, keys: set[str]) -> set[str]:
         now = datetime.now(UTC)
-        with self._thread_lock:
-            found = {key for key in keys if (row := self._memory.get(self._bucket_key(tenant_id, key)))
-                     and not self._expired(row, now)}
-        if self.persist is not None and keys - found:
-            found.update(self.persist.active_content_keys(tenant_id, keys - found))
-        return found
+        query = keys | {OVERFLOW_KEY}
+        if self.persist is not None:
+            found = self.persist.active_content_keys(tenant_id, query)
+        else:
+            with self._thread_lock:
+                found = {key for key in query if (row := self._memory.get(self._bucket_key(tenant_id, key)))
+                         and not self._expired(row, now)}
+        return keys if OVERFLOW_KEY in found else found
 
     def read(self, tenant_id: uuid.UUID, body_key: str, *, now: datetime | None = None) -> StoredContentReview | None:
         stamp = now or datetime.now(UTC)

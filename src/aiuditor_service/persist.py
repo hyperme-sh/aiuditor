@@ -344,9 +344,13 @@ class MemoryPersistSession:
         self.rows: dict[str, dict[str, dict[str, Any]]] = rows or {table: {} for table in TABLES}
         self._content_reviews: dict[tuple[str, str], dict[str, Any]] = {}
 
-    def save_refusals(self, tenant_id, rows):
+    def save_refusals(self, tenant_id, rows, overflow, limit):
         self.purge_expired_content_reviews(tenant_id)
         with self._parent_lock:
+            active = {key for (tenant, key), record in self._content_reviews.items()
+                      if tenant == str(tenant_id) and record.get('policy_version') == 'refusal'}
+            if len(active | {row.body_key for row in rows}) > limit:
+                rows = [overflow]
             for row in rows:
                 self._content_reviews[(str(tenant_id), row.body_key)] = row.model_dump()
 
@@ -897,9 +901,9 @@ class SqlPersistSession:
         record['expires_at'] = expires
         return record
 
-    def save_refusals(self, tenant_id, rows):
+    def save_refusals(self, tenant_id, rows, overflow, limit):
         """One independent transaction on the worker thread, including expiry cleanup."""
-        from sqlalchemy import text
+        from sqlalchemy import select, text
         from sqlalchemy.dialects.postgresql import insert
         from aiuditor_service.models import AiuditorContentReview as Review
 
@@ -908,17 +912,28 @@ class SqlPersistSession:
                 session.execute(text("SELECT set_config('app.current_tenant_id', :tid, true)"),
                                 {"tid": str(tenant_id)})
                 session.execute(text("SET LOCAL statement_timeout = '500ms'"))
+                # Serialize the budget check across workers, including when the
+                # tenant has no marker rows yet. Release on commit or rollback.
+                session.execute(text("SELECT pg_advisory_xact_lock(189, hashtext(:tenant))"),
+                                {"tenant": str(tenant_id)})
+                active = set(session.scalars(
+                    select(Review.cache_key).where(
+                        Review.tenant_id == tenant_id,
+                        Review.record['policy_version'].astext == 'refusal',
+                    ).limit(limit + 1)
+                ))
+                if len(active | {row.body_key for row in rows}) > limit:
+                    rows = [overflow]
                 stmt = insert(Review)
                 stmt = stmt.on_conflict_do_update(
                     index_elements=[Review.tenant_id, Review.cache_key],
                     set_={'expires_at': stmt.excluded.expires_at},
                 )
-                for start in range(0, len(rows), 256):
-                    session.execute(stmt.values([
-                        dict(tenant_id=tenant_id, cache_key=row.body_key, request_id=row.request_id,
-                             expires_at=row.expires_at, record=row.model_dump(mode='json', exclude={'expires_at'}))
-                        for row in rows[start:start + 256]
-                    ]))
+                session.execute(stmt.values([
+                    dict(tenant_id=tenant_id, cache_key=row.body_key, request_id=row.request_id,
+                         expires_at=row.expires_at, record=row.model_dump(mode='json', exclude={'expires_at'}))
+                    for row in rows
+                ]))
                 self.purge_expired_content_reviews(tenant_id, session=session)
         except Exception as exc:
             raise PersistUnavailable(PERSIST_UNAVAILABLE) from exc

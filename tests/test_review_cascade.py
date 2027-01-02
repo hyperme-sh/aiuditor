@@ -255,7 +255,7 @@ async def test_shadow_refusal_lookup_has_fixed_budget(case):
     env.request.body['messages'] = [dict(role='user', content=str(n)) for n in range(32)]
     assert await consult_context.shadow_allowed(store, tenant, env)
     lookup.assert_called_once()
-    assert len(lookup.call_args.args[1]) == 32
+    assert len(lookup.call_args.args[1]) == 33  # Includes the tenant overflow marker.
     lookup.side_effect = RuntimeError
     assert not await consult_context.shadow_allowed(store, tenant, env)
 
@@ -303,3 +303,28 @@ async def test_shadow_capacity_rechecked_after_preflight(case, monkeypatch):
     monkeypatch.setattr(consult_context, 'shadow_allowed', fill)
     await apply_content_review(**case)
     assert len(state.background) == 32
+
+
+@pytest.mark.parametrize('oversized', [True, False])
+async def test_refusal_overflow_suppresses_only_this_tenants_consults(case, monkeypatch, oversized):
+    from aiuditor_service.content_review import store as storage
+    from aiuditor_service.persist import MemoryPersistSession
+
+    monkeypatch.setattr(storage, 'REFUSAL_LIMIT', 4)
+    persist = MemoryPersistSession()
+    store = ContentReviewStore(persist=persist)
+    tenant = case['tenant_id']
+    env = case['envelope']
+    if oversized:
+        env.request.body['messages'] = [dict(role='user', content='large')] * 50000
+        await consult_context.remember_refusal(store, tenant, env)
+        assert len(persist._content_reviews) == 1
+    else:
+        for n in range(8):
+            env.request.body['messages'] = [dict(role='user', content=str(n))]
+            await consult_context.remember_refusal(store, tenant, env)
+        assert len(persist._content_reviews) == 5
+    env.request.body['messages'] = [dict(role='user', content='new')]
+    restarted = ContentReviewStore(persist=persist)
+    assert not await consult_context.shadow_allowed(restarted, tenant, env)
+    assert await consult_context.shadow_allowed(restarted, uuid.uuid4(), env)

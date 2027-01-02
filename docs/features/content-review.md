@@ -199,3 +199,8 @@ Refusal screening accepts at most 32 messages and 32 KiB of serialized messages.
 Larger inputs skip shadow and third-party review. Heuristics still see the full body.
 The bounded preflight uses one tenant-scoped lookup and skips shadow if it takes
 more than 100 ms. A consult checks again before sending.
+
+Refusal recording has a separate limit of 64 messages and 64 KiB per request
+and 1,024 distinct refusal markers per tenant. On overflow one tenant-scoped
+marker suppresses shadow and consult dispatch for the ten-minute reuse window.
+Other tenants and deterministic screening remain unaffected.
