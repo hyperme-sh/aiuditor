@@ -31,9 +31,13 @@ requires coverage when the reviewer returns a clear decision.
 2. **Heuristic pack** — `src/aiuditor_service/rules/heuristics.json` drives structured matchers. CSAM uses Gateway-aligned blocking rules (`gateway_csam.py`); other categories use non-graphic patterns in the versioned pack. Sensitivity is pack default `0–2`, overridable via `AIUDITOR_HEURISTIC_SENSITIVITY`. Per-category `match_thresholds` gate escalation.
 3. **Heuristic failure** — if pack evaluation errors, sensitivity is treated as `2` (maximum) for escalation thresholding.
 4. **Model review** — escalated categories call `POST /internal/v1/reviews` on ai-service with `review_input` (`triggered` + trimmed segments, ~2000-token budget). Results are cached in `aiuditor_content_reviews` for ten minutes. Shadow and enabled reviews have separate keys for the same body. Concurrent callers sharing a key wait asynchronously for one review. A follower timeout or cancellation leaves the review running for other callers.
-5. **Rules-only fallback** — when no ai-service client is configured or ai-service returns `deterministic_only`, heuristics continue without charging review tokens and AIuditor emits `aiuditor.review.rules_only.v1`. Default-block categories (`csam`, `malware_intrusion`, `self_harm`) still **deny** when the heuristic pack determined the match without a filter failure. Blocking-category escalations after a heuristic evaluation failure continue with **flags** because they still need model confirmation.
+5. **Rules-only fallback** — without a valid model ruling, allow escalations with flags, including unconfirmed self-harm and malware matches. This covers missing clients, exhausted funding, unavailable models (including local-only requests), lab outages, timeouts, invalid output and refusals. Never send refused content or use a consult as a substitute for the lab. If maximum-sensitivity recovery also lacks a ruling, attach `review_unavailable` even when no category matched.
 
-Blocking reviewer categories that cannot complete (unavailable / incomplete) yield retryable `deny` when `enabled`. Prompt bodies are not logged or stored.
+Deterministic CSAM blocks, binding denials and holds, and confirmed blocks stand.
+Enterprise policy and verification still apply before the harness receives the
+result. Each rules-only fallback emits `aiuditor.review.rules_only.v1` with the
+triggered categories and final outcome. A failed consult preserves the lab ruling
+and produces no rules-only notice. Prompt bodies are not logged or stored.
 
 ## Configuration
 
@@ -102,7 +106,7 @@ Reviewer coverage uses the same normalized variants as detection, with supplemen
 
 ## Fallback reuse and monitoring
 
-Timeouts, unavailable responses and refusals share the same ten-minute reuse window as completed findings. On a cache hit, AIuditor reapplies the current policy and category-specific fallback to the request. No provider diagnostic text is persisted. A deterministic-only response follows the rules-only path and is never cached as a refusal. The configured deadline bounds the entire upstream await, including stalled response bodies.
+The `rules-only:v2` cache namespace excludes earlier decisions in all review classes. Timeouts, unavailable responses and refusals share the same ten-minute reuse window as completed findings. On a cache hit, AIuditor reapplies the current policy and category-specific fallback to the request. No provider diagnostic text is persisted. A deterministic-only response follows the rules-only path and is never cached as a refusal. The configured deadline bounds the entire upstream await, including stalled response bodies.
 
 The service Prometheus listener exposes these series for each review class. Labels contain only service-defined metadata. No body, matched text, user, tenant, ticket, request identifier or provider diagnostic is a label.
 
@@ -199,7 +203,7 @@ the existing ten-minute reuse window. The optional conversation_id partitions
 reuse and permits earlier turns only with a verified user. The consult uses
 UUIDv5 of the lab request ID and "consult". Fixed consult_summary text is replayed
 only for customer calls. An incomplete consult preserves the lab ruling and adds
-consult_failed unless blocked. Existing rules-only policy remains until #190.
+consult_failed unless blocked.
 
 Refusal screening accepts at most 32 messages and 32 KiB of serialized messages.
 Larger inputs skip shadow and third-party review. Heuristics still see the full body.

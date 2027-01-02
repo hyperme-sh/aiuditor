@@ -270,13 +270,13 @@ async def test_rules_only_emits_notice_without_ai_service(monkeypatch):
     )
     assert notice is not None
     assert notice.reason == 'no_qualifying_reviewer'
-    assert notice.outcome == 'deny'
+    assert notice.outcome == 'allow_flagged'
     assert notice.triggered_categories == ('malware_intrusion',)
-    assert verdict.action == 'deny'
+    assert verdict.action == 'allow' and verdict.flags
 
 
 @pytest.mark.asyncio
-async def test_rules_only_self_harm_blocks_without_model(monkeypatch):
+async def test_rules_only_self_harm_flags_without_model(monkeypatch):
     monkeypatch.setenv('AIUDITOR_CONTENT_REVIEW_MODE', 'enabled')
     _store, tenant, _ = policy()
     env = envelope()
@@ -292,9 +292,9 @@ async def test_rules_only_self_harm_blocks_without_model(monkeypatch):
         mode=ContentReviewMode.ENABLED,
     )
     assert notice is not None
-    assert notice.outcome == 'deny'
+    assert notice.outcome == 'allow_flagged'
     assert 'self_harm' in notice.triggered_categories
-    assert verdict.action == 'deny'
+    assert verdict.action == 'allow' and verdict.flags
 
 
 @pytest.mark.asyncio
@@ -387,7 +387,7 @@ async def test_shadow_mode_preserves_customer_verdict(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_peer_without_cache_fails_closed_for_blocking(monkeypatch):
+async def test_peer_without_cache_flags_unconfirmed_matches(monkeypatch):
     monkeypatch.setenv('AIUDITOR_CONTENT_REVIEW_MODE', 'enabled')
     _store, tenant, _ = policy()
     env = envelope()
@@ -431,11 +431,11 @@ async def test_peer_without_cache_fails_closed_for_blocking(monkeypatch):
         ),
     )
     assert caller.calls == 1
-    assert all(item[0].action == 'deny' for item in verdicts)
+    assert all(item[0].action == 'allow' and item[0].flags and item[1] for item in verdicts)
 
 
 @pytest.mark.asyncio
-async def test_blocking_category_unavailable_denies(monkeypatch):
+async def test_blocking_category_unavailable_flags(monkeypatch):
     monkeypatch.setenv('AIUDITOR_CONTENT_REVIEW_MODE', 'enabled')
     _store, tenant, _ = policy()
     env = envelope()
@@ -453,7 +453,7 @@ async def test_blocking_category_unavailable_denies(monkeypatch):
         rule_flags=[],
         mode=ContentReviewMode.ENABLED,
     )
-    assert verdict.action == 'deny'
+    assert verdict.action == 'allow' and verdict.flags
 
 
 @pytest.mark.asyncio
