@@ -17,7 +17,7 @@ dependencies = [
     "cryptography>=47.0.0",
     "controlplane-api @ git+https://github.com/hyperme-sh/controlplane-api.git@v0.23.0",
     "controlplane-tenancy @ git+https://github.com/hyperme-sh/controlplane-tenancy.git@v0.14.0",
-    "controlplane-identity @ git+https://github.com/hyperme-sh/controlplane-identity.git@v0.15.0",
+    "controlplane-identity @ git+https://github.com/hyperme-sh/controlplane-identity.git@8f3d5b777ab36020388a34cc7960d0d09f2d791c",
     "controlplane-core @ git+https://github.com/hyperme-sh/controlplane-core.git@v0.1.2",
     "controlplane-db @ git+https://github.com/hyperme-sh/controlplane-db.git@v0.1.0",
     "controlplane-events @ git+https://github.com/hyperme-sh/controlplane-events.git@v0.1.2",
@@ -51,3 +51,6 @@ asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 
 markers = ["integration: requires owner migrations and PostgreSQL"]
+
+[tool.uv]
+override-dependencies = ["controlplane-identity @ git+https://github.com/hyperme-sh/controlplane-identity.git@8f3d5b777ab36020388a34cc7960d0d09f2d791c"]

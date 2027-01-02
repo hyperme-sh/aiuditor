@@ -7,9 +7,10 @@ import os
 import time
 from typing import Literal
 from urllib.parse import urlsplit
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import httpx
+from controlplane_identity.security.service_tokens import configured_client, ServiceUnavailable
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt
 
 from aiuditor_service.approval_authority import _https_origin
@@ -45,7 +46,7 @@ def warn_verification_config(*, shadow: bool = False) -> None:
             _review_origin(name)
         except (ValueError, httpx.InvalidURL, OverflowError):
             logger.warning('Remote content verification unavailable: %s must be an HTTPS origin', name)
-    if not shadow and not os.environ.get('AIUDITOR_VERIFICATION_PLATFORM_STATUS_TOKEN', '').strip():
+    if not shadow and os.getenv('HYPERMESH_DEPLOYMENT_TIER') != 'test' and not os.environ.get('AIUDITOR_VERIFICATION_PLATFORM_STATUS_TOKEN', '').strip():
         logger.warning('Remote content verification unavailable: AIUDITOR_VERIFICATION_PLATFORM_STATUS_TOKEN is empty or missing')
 
 
@@ -112,20 +113,28 @@ async def read_status(request, principal: Principal, local: bool) -> Status | No
                 and assessment.expires_at > time.time()):
             return assessment.status
         return None
-    token = os.environ.get('AIUDITOR_VERIFICATION_PLATFORM_STATUS_TOKEN', '').strip()
-    if not token:
-        return None
+    deadline = asyncio.get_running_loop().time() + 0.5
     try:
         origin = _review_origin('AIUDITOR_VERIFICATION_URL')
-        async with asyncio.timeout(0.5), httpx.AsyncClient(trust_env=False) as client:
-            response = await client.post(
-                origin + '/internal/verification/platform-status',
-                headers={'X-Verification-Platform-Status-Token': token},
-                json=principal.model_dump(mode='json', exclude={'source'}),
-            )
+        url = origin + '/internal/verification/platform-status'
+        body = principal.model_dump(mode='json', exclude={'source'})
+        async with asyncio.timeout_at(deadline), httpx.AsyncClient(trust_env=False) as client:
+            if os.getenv('HYPERMESH_DEPLOYMENT_TIER') == 'test':
+                async def send(value, request_id):
+                    return await client.post(url, headers={'Authorization': 'Bearer ' + value,
+                                                           'X-Request-ID': request_id}, json=body)
+
+                caller = configured_client('svc-aiuditor', 'AIUDITOR_PRIVATE_KEY')
+                response = await caller.request(audience='verification', scopes=frozenset({'verification.status'}),
+                                                request_id=str(uuid4()), deadline=deadline, send=send)
+            else:
+                token = os.environ.get('AIUDITOR_VERIFICATION_PLATFORM_STATUS_TOKEN', '').strip()
+                if not token:
+                    return None
+                response = await client.post(url, headers={'X-Verification-Platform-Status-Token': token}, json=body)
             response.raise_for_status()
             return Status.model_validate_json(response.content)
-    except (ValueError, httpx.InvalidURL, OverflowError, httpx.HTTPError, TimeoutError):
+    except (ServiceUnavailable, ValueError, httpx.InvalidURL, OverflowError, httpx.HTTPError, TimeoutError):
         return None
 
 
