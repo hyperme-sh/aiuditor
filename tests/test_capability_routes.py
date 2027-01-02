@@ -2,6 +2,7 @@ from contextlib import asynccontextmanager
 from types import SimpleNamespace
 import uuid
 
+from unittest.mock import AsyncMock
 import pytest
 from fastapi import HTTPException, Response
 from starlette.requests import Request
@@ -16,6 +17,7 @@ def request(headers=None):
 
 @pytest.fixture
 def owner_store(monkeypatch, signed_call):
+    monkeypatch.setattr(routes, "require_service_tenant", AsyncMock(return_value=None))
     body, _ = signed_call
     row = SimpleNamespace(request_id=body.request_id, revoked=False,
                           state={"public_key": body.public_key, "capability_policy": policy(body)})

@@ -115,29 +115,24 @@ def test_owner_startup_ignores_retired_foreign_tables(isolated_owner_db, monkeyp
 
 
 def test_service_startup_bootstraps_empty_database(isolated_owner_db, monkeypatch):
-    from controlplane_tenancy.marketplace import MARKETPLACE_TENANT_ID
-
     monkeypatch.setenv('DATABASE_URL', isolated_owner_db)
     monkeypatch.setenv('AIUDITOR_ROLE', 'operator')
     monkeypatch.delenv('AIUDITOR_SCHEMA_STARTUP', raising=False)
-    def fail_before_seed(_connection):
-        raise RuntimeError('fixture seed failure')
+    def fail_upgrade(*args):
+        raise RuntimeError('fixture migration failure')
 
     engine = create_engine(isolated_owner_db)
     try:
         assert inspect(engine).get_table_names(schema='public') == []
         with monkeypatch.context() as failed_startup:
-            failed_startup.setattr(schema_startup, 'ensure_marketplace_tenant', fail_before_seed)
-            with pytest.raises(RuntimeError, match='fixture seed failure'):
+            failed_startup.setattr(command, 'upgrade', fail_upgrade)
+            with pytest.raises(RuntimeError, match='fixture migration failure'):
                 schema_startup.main()
         assert inspect(engine).get_table_names(schema='public') == []
         assert schema_startup.main() == 0
         assert schema_startup.main() == 0
         assert owner_revision(isolated_owner_db) == schema_startup.owner_head()
-        with engine.connect() as db:
-            assert db.execute(text('SELECT id, is_active FROM public.tenants')).all() == [
-                (uuid.UUID(str(MARKETPLACE_TENANT_ID)), True),
-            ]
+        assert not inspect(engine).has_table('tenants', schema='public')
         assert not inspect(engine).has_table('users', schema='public')
     finally:
         engine.dispose()
@@ -279,7 +274,7 @@ def test_explicit_runtime_verification_uses_fresh_owner_and_no_metadata_writes(i
             entry = json.loads((schema_startup.ROOT / 'owner.json').read_text())
             for table in entry['tables']:
                 db.execute(text(f'GRANT SELECT,INSERT,UPDATE,DELETE ON public."{table}" TO "{role}"'))
-            db.execute(text(f'GRANT SELECT ON public.tenants,public.alembic_version_aiuditor TO "{role}"'))
+            db.execute(text(f'GRANT SELECT ON public.alembic_version_aiuditor TO "{role}"'))
             if state == 'superuser':db.execute(text(f'ALTER ROLE "{role}" SUPERUSER'))
             if state == 'database_owner':db.execute(text(f'ALTER DATABASE "{make_url(isolated_owner_db).database}" OWNER TO "{role}"'))
             if state == 'schema_create':db.execute(text(f'GRANT CREATE ON SCHEMA public TO "{role}"'))
@@ -361,7 +356,7 @@ def test_explicit_runtime_verification_uses_fresh_owner_and_no_metadata_writes(i
             assert persist.snapshot() is not None
             # A failed table or registry read must not silently replace a
             # previously hydrated cache with a partial/empty snapshot.
-            for table in ('aiuditor_policies', 'tenants'):
+            for table in ('aiuditor_policies', 'service_tenants'):
                 with admin.begin() as db:
                     db.execute(text(f'REVOKE SELECT ON public."{table}" FROM "{role}"'))
                 try:
@@ -372,7 +367,7 @@ def test_explicit_runtime_verification_uses_fresh_owner_and_no_metadata_writes(i
                     with admin.begin() as db:
                         db.execute(text(f'GRANT SELECT ON public."{table}" TO "{role}"'))
 
-        elif state == 'ahead':
+        elif state in {'ahead', 'inactive', 'missing_tenant'}:
             assert schema_startup.main() == 0
         else:
             match = {
@@ -421,4 +416,33 @@ def test_accounting_upgrade_preserves_legacy_grant(isolated_owner_db):
         assert after['accounting_backend'] == 'http'
         assert after['accounting_ref'] is None and after['accounting_commit_id'] is None
     finally:
+        engine.dispose()
+
+
+def test_upgrade_backfills_owner_partitions_without_directory(isolated_owner_db):
+    from aiuditor_service.persist import SqlPersistSession
+    from aiuditor_service.store import PolicyStore, new_stores
+    from test_parent_reconciliation import policy
+
+    provision_owner(isolated_owner_db, revision='aiuditor_0072_content_cache')
+    tenant = uuid.uuid4()
+    engine = create_engine(isolated_owner_db)
+    persist = SqlPersistSession.from_url(isolated_owner_db)
+    try:
+        with engine.begin() as db:
+            db.execute(text("INSERT INTO tenants(id,name,is_active) VALUES(:id,'legacy',true)"), {'id': tenant})
+        first = policy(tenant)
+        PolicyStore(persist=persist).put(first)
+        schema_startup.upgrade_schema(isolated_owner_db)
+        with engine.begin() as db:
+            # RESTRICT proves the migration removed every directory FK.
+            db.execute(text('DROP TABLE public.tenants RESTRICT'))
+        schema_startup.upgrade_schema(isolated_owner_db)
+        second = policy(uuid.uuid4())
+        PolicyStore(persist=persist).put(second)
+        restored = new_stores(persist).policy_store
+        for item in (first, second):
+            assert restored.policies[item.tenant_id][item.id] == item
+    finally:
+        persist.owner_engine().dispose()
         engine.dispose()

@@ -101,10 +101,6 @@ async def test_scoped_approver_does_not_query_foreign_user_roles(monkeypatch):
     async def check(req, tid, subject):
         calls.append((req, tid, subject))
 
-    async def foreign_sql(*args, **kwargs):
-        raise AssertionError("User roles are foreign SQL")
-
-    monkeypatch.setattr(routes, "get_active_tenant_role_member", foreign_sql)
     monkeypatch.setattr(approval_authority, "require_current_approval", check)
     await routes.approver(None, tenant, "verified-person", request)
     assert calls == [(request, tenant, "verified-person")]
@@ -146,7 +142,6 @@ async def test_plane_approval_checks_live_tenant_and_subject(monkeypatch, change
         pytest.fail("Plane mode fell back to another authority")
 
     monkeypatch.setattr(approval_authority, "require_current_approval", unexpected_authority)
-    monkeypatch.setattr(routes, "get_active_tenant_role_member", unexpected_authority)
 
     def reply(outbound):
         calls.append(outbound)
@@ -210,3 +205,62 @@ async def test_plane_authority_refuses_invalid_origins_before_sending_bearer(mon
     with pytest.raises(HTTPException) as refused:
         await require_plane_approval(request, uuid.uuid4(), "verified-person", origin)
     assert refused.value.status_code == 503
+
+
+@pytest.mark.asyncio
+async def test_missing_http_authority_cannot_use_local_role(monkeypatch):
+    from aiuditor_service.private_models import routes
+
+    monkeypatch.delenv('AIUDITOR_TENANCY_PLANE_URL', raising=False)
+    monkeypatch.delenv('USER_SCOPED_AUTHORITY_REQUIRED', raising=False)
+    with pytest.raises(HTTPException) as error:
+        await routes.approver(object(), uuid.uuid4(), 'person', object())
+    assert error.value.status_code == 503
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change,expected", [
+    ({"tenant_active": False}, 403),
+    ({"tenant_active": "true"}, 503),
+    ({"request_id": str(uuid.uuid4())}, 503),
+    ({"tenant_id": str(uuid.uuid4())}, 503),
+    ({"version": 2}, 503),
+    ({"status": 307}, 503),
+    ({"status": 503}, 503),
+])
+@pytest.mark.parametrize("service", [True, False])
+async def test_revoked_partition_never_opens_store(monkeypatch, tenant_a, change, expected, service):
+    from aiuditor_service import middleware
+    from conftest import tenant_session_headers
+
+    monkeypatch.setenv("AIUDITOR_TENANCY_PLANE_URL", "https://plane.test")
+    headers = tenant_session_headers(tenant_a)
+    if service:
+        from api.infrastructure.security.api_key_exchange_jwt import mint_api_key_session_jwt
+        token = mint_api_key_session_jwt(
+            key_record_id=uuid.uuid4(), tenant_id=tenant_a, scopes=[], purpose="service",
+        )
+        headers["Authorization"] = "Bearer " + token
+    nonces = set()
+
+    def reply(outbound):
+        assert outbound.url.path == "/api/v1/hypermesh/aiuditor/tenant-status"
+        assert outbound.headers["Authorization"] == headers["Authorization"]
+        assert outbound.headers["X-Tenant-ID"] == str(tenant_a)
+        nonce = outbound.url.params["request_id"]
+        nonces.add(nonce)
+        return httpx.Response(change.get("status", 200), json={
+            "version": 1, "tenant_id": str(tenant_a), "request_id": nonce,
+            "tenant_active": True, **change,
+        })
+
+    original = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: original(transport=httpx.MockTransport(reply), **kw))
+    monkeypatch.setattr(middleware, "get_session_maker", lambda: pytest.fail("Unexpected database access"))
+    handler = middleware.AiuditorServiceDbMiddleware(None)
+    for method in ("GET", "POST"):
+        req = Request({"type": "http", "method": method, "path": "/api/v1/aiuditor/connections",
+                       "headers": [(k.lower().encode(), v.encode()) for k, v in headers.items()]})
+        response = await handler.dispatch(req, lambda _: pytest.fail("Unexpected tenant access"))
+        assert response.status_code == expected
+    assert len(nonces) == 2

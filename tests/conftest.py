@@ -74,12 +74,18 @@ def app(event_sink, host_lookup, plane_hop, provider_hop, monkeypatch):
     async def membership_transaction(tenant, response):
         yield object()
 
-    async def active_member(session, tenant, *, keycloak_sub, role):
-        return object() if role == "auditor" else None
+    from aiuditor_service import approval_authority
+
+    async def active_member(request, tenant, subject, origin):
+        return None
 
     monkeypatch.setattr(private_routes, "transaction", membership_transaction)
-    monkeypatch.setattr(private_routes, "get_active_tenant_role_member", active_member)
+    monkeypatch.setenv("USER_SCOPED_AUTHORITY_REQUIRED", "1")
+    monkeypatch.setenv("AIUDITOR_TENANCY_PLANE_URL", "https://plane.test")
+    monkeypatch.setattr(approval_authority, "require_plane_approval", active_member)
     from aiuditor_service.app import create_app
+    from unittest.mock import AsyncMock
+    monkeypatch.setattr("aiuditor_service.interfaces.api.routes.require_service_tenant", AsyncMock(return_value=None))
 
     return create_app(
         test_event_sink=event_sink,

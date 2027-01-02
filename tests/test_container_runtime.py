@@ -92,8 +92,6 @@ def test_migration_entrypoints_lock_the_aiuditor_schema_before_upgrading(monkeyp
     inspector.get_table_names.side_effect = lambda **kwargs: assert_locked()
     monkeypatch.setattr(schema_startup, "inspect", Mock(return_value=inspector))
     monkeypatch.setattr("sqlalchemy.inspect", Mock(return_value=inspector))
-    monkeypatch.setattr(schema_startup, "ensure_marketplace_tenant", Mock())
-    monkeypatch.setattr("controlplane_tenancy.marketplace.ensure_marketplace_tenant", Mock())
     monkeypatch.setattr(container_runtime, "grant_runtime_table", Mock())
 
     if mode == "managed":

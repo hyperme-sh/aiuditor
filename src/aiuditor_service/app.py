@@ -10,17 +10,14 @@ from fastapi import FastAPI, Request, status
 from fastapi.responses import JSONResponse, Response
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
-from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from controlplane_api.exceptions import ForbiddenException, UnauthorizedException
 from controlplane_api.logging import configure_logging
 from controlplane_api.utils import get_logger
 from controlplane_api.config import settings
-from controlplane_tenancy.db_session import configure_session_maker
 from controlplane_api.service_cors import add_optional_service_cors
 from controlplane_api.health import router as health_router
 from controlplane_api.version import router as version_router
-from controlplane_db.session import normalize_database_url
 from aiuditor_service.hypermesh import (
     HostLookup,
     PlaneHop,
@@ -42,9 +39,9 @@ from aiuditor_service.package import (
 )
 from aiuditor_service.parent import ParentHop, resolve_parent_hop, run_hydrate_loop
 from aiuditor_service.provider import ProviderHop, resolve_provider_hop
+from aiuditor_service.data_plane import AiuditorStore
 from aiuditor_service.persist import (
     PERSIST_UNAVAILABLE,
-    PersistSession,
     PersistUnavailable,
     resolve_persist,
 )
@@ -64,7 +61,7 @@ def create_app(
     host_lookup: HostLookup | None = None,
     plane_hop: PlaneHop | None = None,
     provider_hop: ProviderHop | None = None,
-    persist_session: PersistSession | None = None,
+    persist_session: AiuditorStore | None = None,
     role: AiuditorRole | None = None,
     parent_hop: ParentHop | None = None,
 ) -> FastAPI:
@@ -121,9 +118,7 @@ def create_app(
         app.state.parent_hop = resolve_parent_hop(parent_hop)
         engine = None
         if use_sql:
-            engine = create_async_engine(normalize_database_url(settings.database_url))
-            maker = async_sessionmaker(engine, expire_on_commit=False, autoflush=False)
-            configure_session_maker(maker)
+            engine = persist.configure_requests(settings.database_url)
             app.state.async_engine = engine
 
         persist.event_sink = test_event_sink

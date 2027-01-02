@@ -83,13 +83,25 @@ def migrated_postgres(postgres_sync_url: str):
 
 
 @pytest.fixture
-def legacy_directory(migrated_postgres):
+def legacy_directory(migrated_postgres, monkeypatch):
     """Only legacy-compatibility cases install local directory fixtures.
 
     Canonical owner provisioning never installs these tables. Current User
     authority is independently qualified by its owner; no shared TEST is used.
     """
     from controlplane_db.models import Role, User, Group, UserGroupMembership
+    from controlplane_tenancy.tenant_membership import get_active_tenant_role_member
+    from aiuditor_service.private_models import routes
+    from fastapi import HTTPException
+
+    # Emulate the remote membership owner only in legacy conversion fixtures.
+    async def directory_approval(session, tenant, subject, request):
+        for role in ("auditor", "admin"):
+            if await get_active_tenant_role_member(session, tenant, keycloak_sub=subject, role=role):
+                return
+        raise HTTPException(403, "Inactive membership")
+
+    monkeypatch.setattr(routes, "approver", directory_approval)
     tables = [model.__table__ for model in (Role, User, Group, UserGroupMembership)]
     engine = create_engine(migrated_postgres)
     try:

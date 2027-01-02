@@ -14,6 +14,7 @@ import secrets
 import time
 import uuid
 
+from aiuditor_service.approval_authority import require_service_tenant
 from fastapi import APIRouter, HTTPException, Request, Response
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy import select
@@ -70,6 +71,7 @@ async def authorize(request: Request, body: MeshRequest, response: Response):
     target = registry().get(body.gateway_id)
     if not target or plane not in target["control_planes"]:
         raise HTTPException(403, "Phone gateway is not authorized for this plane")
+    await require_service_tenant(tid)
     now = int(time.time())
     async with identities.transaction(tid) as session:
         row = await session.scalar(select(AiuditorMachineIdentity)
@@ -110,6 +112,7 @@ async def inspect(request: Request, body: MeshLookup, response: Response):
     except ValueError:
         raise HTTPException(400, "Tenant cross-check required") from None
     digest = hashlib.sha256(body.grant.encode()).hexdigest()
+    await require_service_tenant(tid)
     now = int(time.time())
     async with identities.transaction(tid) as session:
         row = await session.scalar(select(AiuditorMachineIdentity)

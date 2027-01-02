@@ -99,6 +99,11 @@ async def test_middleware_binds_only_live_credential(monkeypatch, lifecycle, ten
         finally:
             state["db_open"] = False
 
+    async def active(request, tenant):
+        assert tenant == tenant_a and not state.get("db_open", False)
+        state["active_checked"] = True
+
+    monkeypatch.setattr(middleware, "require_active_tenant", active)
     monkeypatch.setattr(middleware, "get_session_maker", lambda: maker)
     request = Request({"type": "http", "method": "GET", "path": "/test", "app": app,
                        "headers": [(k.lower().encode(), v.encode()) for k, v in headers.items()]})
@@ -124,6 +129,7 @@ async def test_middleware_binds_only_live_credential(monkeypatch, lifecycle, ten
         return Response()
 
     await AiuditorServiceDbMiddleware(SimpleNamespace()).dispatch(request, next_handler)
+    assert state.get("active_checked", False) == (blocked is False)
     assert gucs == [("app.current_tenant_id", str(tenant_a) if blocked is False else "", 1)] * 2
     engine.dispose()
     assert len(calls) == 1

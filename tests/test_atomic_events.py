@@ -352,6 +352,8 @@ async def test_conductor_review_does_not_hold_owner_operation(monkeypatch):
     _, request = owner()
     tenant = uuid.uuid4()
     monkeypatch.setattr(routes, 'require_reviewer', lambda request: tenant)
+    from unittest.mock import AsyncMock
+    monkeypatch.setattr(routes, "require_service_tenant", AsyncMock(return_value=None))
 
     async def reviewer(*args):
         assert atomic._CURRENT.get() is None

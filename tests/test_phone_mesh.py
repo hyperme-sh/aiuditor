@@ -6,6 +6,7 @@ import json
 from types import SimpleNamespace
 import uuid
 
+from unittest.mock import AsyncMock
 import pytest
 from fastapi import HTTPException, Response
 
@@ -14,6 +15,7 @@ from aiuditor_service import phone_mesh as mesh
 
 @pytest.fixture
 def setup(monkeypatch):
+    monkeypatch.setattr(mesh, "require_service_tenant", AsyncMock(return_value=None))
     tenant, device, enrollment = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
     digest = hashlib.sha256(b"fixture-machine-credential").hexdigest()
     row = SimpleNamespace(revoked=False, request_id=enrollment,

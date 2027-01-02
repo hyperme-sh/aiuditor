@@ -271,7 +271,7 @@ def persist_report(persist, report, now):
     from sqlalchemy import select, text
     from aiuditor_service.models import AiuditorEnvelope, AiuditorEnvelopeReport, AiuditorSustainedEnvelope
     model = AiuditorSustainedEnvelope if sustained else AiuditorEnvelope
-    with persist._session_factory() as session, session.begin():
+    with persist.independent_transaction() as session:
         session.execute(text("SELECT set_config('app.current_tenant_id', :tid, true)"), {"tid": str(report.tenant_id)})
         for key in (f"lab-job:{report.tenant_id}:{report.job_id}",
                     f"lab-report:{report.tenant_id}:{report.origin}:{report.job_id}",

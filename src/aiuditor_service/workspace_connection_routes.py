@@ -4,6 +4,7 @@ import time
 import uuid
 from typing import Annotated
 
+from aiuditor_service.approval_authority import require_service_tenant
 from fastapi import APIRouter, HTTPException, Query, Request, Response
 from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert
@@ -203,6 +204,7 @@ async def authorize_operation(request: Request, response: Response):
     response.headers["Cache-Control"] = "no-store"
     require_grant_write(role_from_request(request))
     call = await verified_authorization(request)
+    await require_service_tenant(call.tenant_id)
     async with transaction(call.tenant_id) as session:
         connection = await find_connection(
             session, call.tenant_id, call.workspace_id, call.connection_id, lock=True,

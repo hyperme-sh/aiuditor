@@ -7,6 +7,7 @@ import time
 import uuid
 from datetime import UTC, datetime, timedelta
 import httpx
+from unittest.mock import AsyncMock
 import pytest
 from fastapi import FastAPI
 from sqlalchemy.ext.asyncio import async_sessionmaker
@@ -31,6 +32,7 @@ async def test_binding_rotation_contract_isolation_and_revocation(
     async_engine, monkeypatch
 ):
     maker = async_sessionmaker(async_engine, expire_on_commit=False)
+    monkeypatch.setattr(service, "require_service_tenant", AsyncMock(return_value=None))
     monkeypatch.setattr(service, "get_session_maker", lambda: maker)
     monkeypatch.setenv("AIUDITOR_INTERNAL_TOKEN", "issuer-test-secret")
     tid, device, registration = (uuid.uuid4() for _ in range(3))
@@ -189,6 +191,7 @@ async def test_binding_rotation_contract_isolation_and_revocation(
 
 async def test_contract_token_for_a_non_local_plane(async_engine, monkeypatch):
     maker = async_sessionmaker(async_engine, expire_on_commit=False)
+    monkeypatch.setattr(service, "require_service_tenant", AsyncMock(return_value=None))
     monkeypatch.setattr(service, "get_session_maker", lambda: maker)
     monkeypatch.setenv(
         "AIUDITOR_CONTROL_PLANE_TOKENS",

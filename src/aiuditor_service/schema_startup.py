@@ -7,11 +7,8 @@ from alembic import command
 from alembic.config import Config
 from alembic.script import ScriptDirectory
 from sqlalchemy import create_engine, inspect, text
-from sqlalchemy.schema import CreateTable
-from controlplane_db.models import Tenant
 from controlplane_events.store import normalize_sync_url
 from aiuditor_service.migration_state import revision_missing, require_owner_ahead
-from controlplane_tenancy.marketplace import MARKETPLACE_TENANT_ID, ensure_marketplace_tenant
 from aiuditor_service.package import witness_uses_memory_persist
 from aiuditor_service.role import AiuditorRole, resolve_role
 
@@ -45,6 +42,16 @@ def lock_owner_migrations(connection):
     connection.execute(text("SELECT pg_advisory_xact_lock(hashtextextended('aiuditor-owner-migrations', 0))"))
 
 
+def install_owner(connection, *, fresh):
+    # The immutable 0053–0072 chain needs a local FK target until 0073.
+    # It has no rows and exists only inside this fresh bootstrap transaction.
+    if fresh:
+        connection.execute(text('CREATE TABLE public.tenants (id uuid PRIMARY KEY)'))
+    command.upgrade(owner_config(connection), 'head')
+    if fresh:
+        connection.execute(text('DROP TABLE public.tenants'))
+
+
 def upgrade_schema(url):
     entry = json.loads((ROOT / 'owner.json').read_text())
     engine = _engine(url)
@@ -55,7 +62,6 @@ def upgrade_schema(url):
             revision = None
             if not tables:
                 connection.execute(text('SET LOCAL search_path TO public'))
-                connection.execute(CreateTable(Tenant.__table__, include_foreign_key_constraints=[]))
             else:
                 if entry['version_table'] not in tables:
                     raise ValueError(f'{OWNER}: cannot bootstrap a nonempty unversioned schema')
@@ -68,11 +74,10 @@ def upgrade_schema(url):
                 require_owner_ahead(revision, script.get_current_head(), entry['tables'], tables)
                 logging.getLogger(__name__).warning('Skipping unknown newer AIuditor revision %s', revision)
             else:
-                command.upgrade(owner_config(connection), 'head')
+                install_owner(connection, fresh=not tables)
             missing = sorted(set(entry['tables']) - set(inspect(connection).get_table_names(schema='public')))
             if missing:
                 raise ValueError(f'{OWNER}: schema is missing required owner tables: {missing}')
-            ensure_marketplace_tenant(connection)
     finally:
         engine.dispose()
 
@@ -114,7 +119,7 @@ def check_runtime_schema(url):
             if connection.scalar(text('SELECT current_schema()')) != 'public':
                 raise ValueError('runtime: public owner schema must be explicitly provisioned')
             tables = set(inspect(connection).get_table_names(schema='public'))
-            required = set(entry['tables']) | {entry['version_table'], 'tenants'}
+            required = set(entry['tables']) | {entry['version_table']}
             if required - tables:
                 raise ValueError('runtime: provision all required owner tables before startup')
             revisions = connection.execute(text('SELECT version_num FROM public.alembic_version_aiuditor')).scalars().all()
@@ -150,7 +155,7 @@ def check_runtime_schema(url):
                     "AND datdba=(SELECT oid FROM pg_roles WHERE rolname=:role))"
                 ), {'role': role}):
                     raise ValueError('runtime: migration authority is forbidden')
-                for table in ('tenants', entry['version_table']):
+                for table in (entry['version_table'], *({'tenants'} & tables)):
                     if connection.scalar(text(
                         "SELECT has_table_privilege(:role,:table,'INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER') "
                         "OR has_any_column_privilege(:role,:table,'INSERT,UPDATE,REFERENCES')"
@@ -167,9 +172,6 @@ def check_runtime_schema(url):
                     "WHERE n.nspname='public' AND p.prosecdef AND has_function_privilege(:role,p.oid,'EXECUTE'))"
                 ), {'role': role}):
                     raise ValueError('runtime: security definer authority is forbidden')
-            active = connection.scalar(text('SELECT is_active FROM public.tenants WHERE id=:id'), {'id': MARKETPLACE_TENANT_ID})
-            if active is not True:
-                raise ValueError('runtime: configured marketplace tenant must already be active')
     finally:
         engine.dispose()
 

@@ -16,7 +16,7 @@ def busy():
 @contextmanager
 def tenant_session(persist, tenant):
     # A claim must commit before the external call, independent of any caller scope.
-    with persist._session_factory.begin() as session:
+    with persist.independent_transaction() as session:
         session.execute(text("SELECT set_config('app.current_tenant_id', :tenant, true)"),
                         {"tenant": str(tenant)})
         yield session

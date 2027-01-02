@@ -15,6 +15,7 @@ from contextlib import asynccontextmanager
 
 from controlplane_tenancy.db_session import get_db_session, get_session_maker
 from controlplane_tenancy.tenant_guc import set_current_tenant_id_guc
+from aiuditor_service.approval_authority import require_service_tenant
 from fastapi import APIRouter, HTTPException, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select, update
@@ -136,6 +137,8 @@ async def exchange(request, body, response, bind, *, direct=False, client=False)
         tid, plane = actor(request)
     validate_audience(body, plane)
     response.headers["Cache-Control"] = "no-store"
+    if not direct:
+        await require_service_tenant(tid)
     async with transaction(tid) as session:
         if bind:
             # Insert does not replace an existing key, including concurrent binds.
@@ -162,6 +165,9 @@ async def exchange(request, body, response, bind, *, direct=False, client=False)
         if row.revoked:
             raise HTTPException(410, "Machine authority revoked")
         row.state, result = issue(row.state, tid, body, bind=bind, client=client)
+        if direct:
+            # Only the enrolled key may trigger a tenant lookup. Refusal rolls back issuance.
+            await require_service_tenant(tid)
     return result
 
 
@@ -190,6 +196,7 @@ class Lookup(BaseModel):
 async def inspect_identity(request, body, response, *, client=False):
     tid, plane = actor(request)
     response.headers["Cache-Control"] = "no-store"
+    await require_service_tenant(tid)
     async with transaction(tid) as session:
         row = await session.scalar(
             select(AiuditorMachineIdentity).where(*match(tid, plane, body.device_id))
@@ -314,6 +321,7 @@ async def contract_token(request: Request, body: ContractProof, response: Respon
     tid, plane = actor(request)
     validate_audience(body, plane)
     response.headers["Cache-Control"] = "no-store"
+    await require_service_tenant(tid)
     async with transaction(tid) as session:
         row = await session.scalar(
             select(AiuditorMachineIdentity)
@@ -366,6 +374,7 @@ async def contract_introspect(
 
     tid, plane = actor(request)
     response.headers["Cache-Control"] = "no-store"
+    await require_service_tenant(tid)
     async with transaction(tid) as session:
         row = await session.scalar(
             select(AiuditorMachineIdentity).where(*match(tid, plane, body.device_id))

@@ -43,16 +43,15 @@ async def test_missing_human_proof_denied(changes, tenant_a):
 
 
 async def test_current_membership_required(app, monkeypatch, tenant_a):
-    from aiuditor_service.private_models import routes
     calls = []
-    async def no_member(session, tenant, *, keycloak_sub, role):
-        calls.append((tenant, keycloak_sub, role))
-        return None
-    monkeypatch.setattr(routes, "get_active_tenant_role_member", no_member)
+    async def no_member(req, tenant, subject, origin):
+        calls.append((tenant, subject))
+        raise HTTPException(403, "Inactive membership")
+    monkeypatch.setattr("aiuditor_service.approval_authority.require_plane_approval", no_member)
     with pytest.raises(HTTPException) as error:
         await resolver_subject(request(tenant_session_headers(tenant_a)))
     assert error.value.status_code == 403
-    assert [x[2] for x in calls] == ["auditor", "admin"]
+    assert len(calls) == 1
     assert all(x[0] == tenant_a for x in calls)
 
 
@@ -165,12 +164,11 @@ async def test_test_plane_unclassified_approver_policy(
 
 
 async def test_unclassified_test_approver_still_requires_live_membership(app, monkeypatch, tenant_a):
-    from aiuditor_service.private_models import routes
     from controlplane_identity.security.tenant_session_jwt import mint_tenant_session_jwt
     monkeypatch.setenv("AIUDITOR_TEST_ALLOW_UNCLASSIFIED_APPROVERS", "true")
     async def no_member(*args, **kwargs):
-        return None
-    monkeypatch.setattr(routes, "get_active_tenant_role_member", no_member)
+        raise HTTPException(403, "Inactive membership")
+    monkeypatch.setattr("aiuditor_service.approval_authority.require_plane_approval", no_member)
     token = mint_tenant_session_jwt(claims={"sub": "test-operator", "amr": ["pwd"]}, tenant_id=tenant_a)
     with pytest.raises(HTTPException) as error:
         await resolver_subject(request({"Authorization": f"Bearer {token}", "X-Tenant-ID": str(tenant_a)}))

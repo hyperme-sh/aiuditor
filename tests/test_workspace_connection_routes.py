@@ -38,6 +38,7 @@ def call(monkeypatch):
 
 @pytest.fixture
 def owner_store(monkeypatch, call):
+    monkeypatch.setattr(routes, "require_service_tenant", AsyncMock(return_value=None))
     connection = SimpleNamespace(
         connection_id=uuid.UUID(call["connection_id"]), workspace_id=uuid.UUID(call["workspace_id"]),
         provider=call["provider"], target=call["target"], disabled_at=None,
@@ -183,3 +184,42 @@ async def test_registration_checks_current_admin_and_redacts_bad_input(http_clie
     assert "input-to-redact" not in invalid.text
     assert invalid.headers["cache-control"] == "no-store"
     assert owner_store[3] == []
+
+
+async def test_signed_broker_rechecks_tenant_before_each_transaction(
+    http_client, monkeypatch, call, owner_store,
+):
+    import httpx
+    from aiuditor_service.approval_authority import require_service_tenant
+
+    monkeypatch.setattr(routes, 'require_service_tenant', require_service_tenant)
+    monkeypatch.setenv('HYPERMESH_SERVICE_URL', 'https://plane.test')
+    monkeypatch.setenv('HYPERMESH_INTERNAL_TOKEN', 'fixture-plane-service')
+    connection, grant, session, transactions = owner_store
+    session.scalar.side_effect = [connection, grant, uuid.UUID(call["request_id"])]
+    seen = set()
+
+    def plane(outbound):
+        assert outbound.url.host == 'plane.test'
+        assert outbound.url.path == '/api/v1/hypermesh/aiuditor/internal/tenant-status'
+        assert outbound.headers['X-Tenant-ID'] == call['tenant_id']
+        assert outbound.headers['X-Internal-Token'] == 'fixture-plane-service'
+        assert 'Authorization' not in outbound.headers
+        assert 'X-Workspace-Connection-Signature' not in outbound.headers
+        nonce = outbound.url.params['request_id']
+        seen.add(nonce)
+        return httpx.Response(200, json=dict(version=1, tenant_id=call['tenant_id'],
+                                             tenant_active=len(seen) == 1, request_id=nonce))
+
+    client = httpx.AsyncClient
+    monkeypatch.setattr(httpx, 'AsyncClient', lambda **kw: client(transport=httpx.MockTransport(plane), **kw))
+    assert (await authorize(http_client, call))['allowed'] is True
+    body, headers = signed({**call, 'request_id': str(uuid.uuid4())})
+    denied = await http_client.post(f'{BASE}/authorize', content=body, headers=headers)
+    assert denied.status_code == 403
+    assert len(seen) == 2
+    assert transactions == [uuid.UUID(call['tenant_id'])]
+    monkeypatch.delenv('HYPERMESH_INTERNAL_TOKEN')
+    unavailable = await http_client.post(f'{BASE}/authorize', content=body, headers=headers)
+    assert unavailable.status_code == 503
+    assert len(transactions) == 1

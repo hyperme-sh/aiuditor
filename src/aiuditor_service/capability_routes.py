@@ -3,6 +3,7 @@
 import os
 import time
 
+from aiuditor_service.approval_authority import require_service_tenant
 from fastapi import APIRouter, HTTPException, Request, Response
 from sqlalchemy import select
 
@@ -60,4 +61,5 @@ async def review_call(request: Request, body: CapabilityReview, response: Respon
     async with transaction(body.tenant_id) as session:
         row = await registration(session, body.tenant_id, body.control_plane_id, body.device_id, body.request_id)
         row.state, decision = review(row.state, body)
+        await require_service_tenant(body.tenant_id)
     return decision
