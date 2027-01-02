@@ -552,7 +552,7 @@ def _sql_hydrate_tenant_gucs(session) -> list[str]:
 
     # Enumerate only local partitions. This inventory grants no membership.
     rows = session.execute(text("SELECT tenant_id FROM public.service_tenants ORDER BY tenant_id"))
-    return [str(value) for value in rows.scalars()]
+    return [str(value) for value in rows.scalars().all()]
 
 
 class SqlPersistSession(RequestStore):
@@ -562,8 +562,7 @@ class SqlPersistSession(RequestStore):
         return self._session_factory.begin()
 
     def owner_engine(self):
-        with self._session_factory() as session:
-            return session.get_bind()
+        return self._session_factory.kw['bind']
 
     @contextmanager
     def write_session(self):

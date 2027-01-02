@@ -26,7 +26,7 @@ def test_store_contract_and_owner_metadata():
 def test_hydration_enumerates_only_local_partitions():
     session = MagicMock()
     tenant = uuid.uuid4()
-    session.execute.return_value.scalars.return_value = [tenant]
+    session.execute.return_value.scalars.return_value.all.return_value = [tenant]
     assert _sql_hydrate_tenant_gucs(session) == [str(tenant)]
     session.execute.assert_called_once()
     assert str(session.execute.call_args.args[0]) == 'SELECT tenant_id FROM public.service_tenants ORDER BY tenant_id'

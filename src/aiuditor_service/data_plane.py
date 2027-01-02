@@ -21,29 +21,41 @@ class RequestStore:
 
 @runtime_checkable
 class AiuditorStore(Protocol):
-    def configure_requests(self, url: str) -> AsyncEngine: ...
+    def configure_requests(self, url: str) -> AsyncEngine:
+        raise NotImplementedError
 
-    def accept_lab_report(self, report, now): ...
+    def accept_lab_report(self, report, now):
+        raise NotImplementedError
 
-    def consume_approval(self, tenant_id: uuid.UUID, approval_id: uuid.UUID, now: datetime) -> bool: ...
+    def consume_approval(self, tenant_id: uuid.UUID, approval_id: uuid.UUID, now: datetime) -> bool:
+        raise NotImplementedError
 
-    def hydrate(self, stores: Any) -> None: ...
+    def hydrate(self, stores: Any) -> None:
+        raise NotImplementedError
 
-    def upsert(self, table: str, tenant_id: uuid.UUID, key: object, payload: dict[str, Any]) -> None: ...
+    def upsert(self, table: str, tenant_id: uuid.UUID, key: object, payload: dict[str, Any]) -> None:
+        raise NotImplementedError
 
-    def create_envelope(self, payload: dict[str, Any]) -> bool: ...
+    def create_envelope(self, payload: dict[str, Any]) -> bool:
+        raise NotImplementedError
 
-    def candidate_scope(self): ...
+    def candidate_scope(self):
+        raise NotImplementedError
 
-    def program_bootstrap_scope(self, tenant_id: uuid.UUID): ...
+    def program_bootstrap_scope(self, tenant_id: uuid.UUID):
+        raise NotImplementedError
 
-    def checkout_contract_scope(self, tenant_id: uuid.UUID, lease_id: uuid.UUID, contract_id: uuid.UUID | None): ...
+    def checkout_contract_scope(self, tenant_id: uuid.UUID, lease_id: uuid.UUID, contract_id: uuid.UUID | None):
+        raise NotImplementedError
 
-    def delete(self, table: str, tenant_id: uuid.UUID, key: object) -> None: ...
+    def delete(self, table: str, tenant_id: uuid.UUID, key: object) -> None:
+        raise NotImplementedError
 
-    def snapshot(self) -> dict[str, Any]: ...
+    def snapshot(self) -> dict[str, Any]:
+        raise NotImplementedError
 
-    def load_rows(self, table: str, tenant_id: uuid.UUID) -> dict[str, dict[str, Any]]: ...
+    def load_rows(self, table: str, tenant_id: uuid.UUID) -> dict[str, dict[str, Any]]:
+        raise NotImplementedError
 
     def get_content_review(self, tenant_id: uuid.UUID, cache_key: str) -> dict[str, Any] | None:
         """Return cached content review metadata for ``cache_key``, or ``None`` if missing."""
@@ -60,12 +72,16 @@ class AiuditorStore(Protocol):
         """Store or replace cached content review metadata for ``cache_key``."""
         raise NotImplementedError
 
-    def replace_parent_snapshot(self, tenant_id, parent_id, exported_at, snapshot_sha256, rows): ...
+    def replace_parent_snapshot(self, tenant_id, parent_id, exported_at, snapshot_sha256, rows):
+        raise NotImplementedError
 
-    def save_refusals(self, tenant_id: uuid.UUID, rows: list) -> None: ...
+    def save_refusals(self, tenant_id: uuid.UUID, rows: list) -> None:
+        raise NotImplementedError
 
-    def active_content_keys(self, tenant_id: uuid.UUID, keys: set[str]) -> set[str]: ...
+    def active_content_keys(self, tenant_id: uuid.UUID, keys: set[str]) -> set[str]:
+        raise NotImplementedError
 
     def purge_expired_content_reviews(
         self, tenant_id: uuid.UUID, *, session=None, limit: int = 32,
-    ) -> None: ...
+    ) -> None:
+        raise NotImplementedError
