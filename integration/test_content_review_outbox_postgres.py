@@ -111,5 +111,12 @@ async def test_refusal_batch_tenant_budget_and_restart(migrated_postgres, monkey
         body.request.body = {'messages': [{'role': 'user', 'content': 'four'}]}
         assert not await consult_context.shadow_allowed(fresh, tenant, body)
         assert await consult_context.shadow_allowed(fresh, other, body)
+        with engine.begin() as db:
+            db.execute(text("SELECT set_config('app.current_tenant_id', :tenant, true)"), {'tenant': str(tenant)})
+            db.execute(text("UPDATE aiuditor_content_reviews SET expires_at=now() WHERE tenant_id=:tenant"),
+                       {'tenant': tenant})
+        await consult_context.remember_refusal(fresh, tenant, body)
+        body.request.body = {'messages': [{'role': 'user', 'content': 'unrelated'}]}
+        assert await consult_context.shadow_allowed(fresh, tenant, body)
     finally:
         engine.dispose()

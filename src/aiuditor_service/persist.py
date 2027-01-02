@@ -345,10 +345,14 @@ class MemoryPersistSession:
         self._content_reviews: dict[tuple[str, str], dict[str, Any]] = {}
 
     def save_refusals(self, tenant_id, rows, overflow, limit):
+        from datetime import UTC
+
         self.purge_expired_content_reviews(tenant_id)
+        now = datetime.now(UTC)
         with self._parent_lock:
             active = {key for (tenant, key), record in self._content_reviews.items()
-                      if tenant == str(tenant_id) and record.get('policy_version') == 'refusal'}
+                      if tenant == str(tenant_id) and record.get('policy_version') == 'refusal'
+                      and record['expires_at'] > now}
             if len(active | {row.body_key for row in rows}) > limit:
                 rows = [overflow]
             for row in rows:
@@ -903,7 +907,7 @@ class SqlPersistSession:
 
     def save_refusals(self, tenant_id, rows, overflow, limit):
         """One independent transaction on the worker thread, including expiry cleanup."""
-        from sqlalchemy import select, text
+        from sqlalchemy import func, select, text
         from sqlalchemy.dialects.postgresql import insert
         from aiuditor_service.models import AiuditorContentReview as Review
 
@@ -920,6 +924,7 @@ class SqlPersistSession:
                     select(Review.cache_key).where(
                         Review.tenant_id == tenant_id,
                         Review.record['policy_version'].astext == 'refusal',
+                        Review.expires_at > func.statement_timestamp(),
                     ).limit(limit + 1)
                 ))
                 if len(active | {row.body_key for row in rows}) > limit:

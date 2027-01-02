@@ -328,3 +328,20 @@ async def test_refusal_overflow_suppresses_only_this_tenants_consults(case, monk
     restarted = ContentReviewStore(persist=persist)
     assert not await consult_context.shadow_allowed(restarted, tenant, env)
     assert await consult_context.shadow_allowed(restarted, uuid.uuid4(), env)
+    env.request.body['messages'] = [dict(role='system', content='system only')]
+    assert not await consult_context.shadow_allowed(restarted, tenant, env)
+
+
+def test_stale_refusals_beyond_purge_limit_do_not_trigger_overflow(monkeypatch):
+    from datetime import timedelta
+    from aiuditor_service.content_review import store as storage
+    from aiuditor_service.persist import MemoryPersistSession
+
+    tenant = uuid.uuid4()
+    persist = MemoryPersistSession()
+    expired = ContentReviewStore(persist=persist, reuse_window=timedelta(seconds=-1))
+    expired.record_refusals(tenant, {str(index) for index in range(64)})
+    monkeypatch.setattr(storage, 'REFUSAL_LIMIT', 2)
+    store = ContentReviewStore(persist=persist)
+    store.record_refusals(tenant, {'recent'})
+    assert store.refusal_keys(tenant, {'recent', 'other'}) == {'recent'}

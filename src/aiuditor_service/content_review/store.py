@@ -149,7 +149,7 @@ class ContentReviewStore:
             with self._thread_lock:
                 found = {key for key in query if (row := self._memory.get(self._bucket_key(tenant_id, key)))
                          and not self._expired(row, now)}
-        return keys if OVERFLOW_KEY in found else found
+        return query if OVERFLOW_KEY in found else found
 
     def read(self, tenant_id: uuid.UUID, body_key: str, *, now: datetime | None = None) -> StoredContentReview | None:
         stamp = now or datetime.now(UTC)
