@@ -205,62 +205,6 @@ def _customer_verdict(verdict: ReviewVerdict, *, enabled: bool) -> ReviewVerdict
     return customer
 
 
-def _rules_only_blocking_needs_model_confirmation(
-    heuristic: HeuristicOutcome,
-    triggered_categories: set[str],
-    blocking: frozenset[str],
-) -> bool:
-    """True when a blocking-category match still requires model review, not a rules-only block."""
-
-    blocking_triggered = triggered_categories & blocking
-    if not blocking_triggered:
-        return False
-    if heuristic.filter_failed:
-        return True
-    return False
-
-
-def _rules_only_verdict(
-    *,
-    heuristic: HeuristicOutcome,
-    triggered_categories: set[str],
-    state: ContentReviewState,
-    enabled: bool,
-    customer: ReviewVerdict,
-    assessed: ReviewVerdict,
-    combined_rule_flags: list[ReviewFlag],
-) -> tuple[ReviewVerdict, RulesOnlyOutcome]:
-    if _rules_only_blocking_needs_model_confirmation(heuristic, triggered_categories, state._blocking):
-        if enabled:
-            assessed.flags = merge_flags(assessed.flags, combined_rule_flags) or None
-            return assessed, 'allow_flagged'
-        return customer, 'allow_flagged'
-
-    blocking_triggered = triggered_categories & state._blocking
-    if blocking_triggered:
-        deny_reason = (
-            SELF_HARM_DENY_REASON
-            if 'self_harm' in blocking_triggered
-            else 'Content review blocked this request'
-        )
-        if enabled:
-            verdict_type = MalwareBlock if blocking_triggered == {'malware_intrusion'} else ReviewVerdict
-            return (
-                verdict_type(
-                    action='deny',
-                    reason=deny_reason,
-                    flags=merge_flags(combined_rule_flags) or None,
-                ),
-                'deny',
-            )
-        return customer, 'deny'
-
-    if enabled:
-        assessed.flags = merge_flags(assessed.flags, combined_rule_flags) or None
-        return assessed, 'allow_flagged'
-    return customer, 'allow_flagged'
-
-
 def _rules_only_reason(reason: str | None) -> str:
     # Provider diagnostics are untrusted. Only contract codes belong in the outbox.
     if reason in {'no_qualifying_model', 'review_funding_exhausted', 'no_qualifying_reviewer',
@@ -465,7 +409,7 @@ async def _apply(
     )
     combined_rule_flags = merge_flags(rule_flags, heuristic_flags)
 
-    if heuristic.action != 'escalate':
+    if heuristic.action != 'escalate' and not heuristic.filter_failed:
         if enabled:
             assessed.flags = merge_flags(assessed.flags, combined_rule_flags) or None
             return assessed, None
@@ -492,12 +436,15 @@ async def _apply(
     ai_response: AiServiceReviewResponse | None = None
     reviewer_clearable: set[str] | None = None
 
-    cached, leader_upstream, peer_event = await state.store.begin_upstream(
-        tenant_id,
-        body_key,
-        triggered_categories=triggered_categories,
-    )
-    fallback_reason = None
+    if not triggered_categories:
+        # Maximum-sensitivity retry found no category to submit for review.
+        cached = leader_upstream = peer_event = None
+        fallback_reason = 'heuristic_failure'
+    else:
+        cached, leader_upstream, peer_event = await state.store.begin_upstream(
+            tenant_id, body_key, triggered_categories=triggered_categories,
+        )
+        fallback_reason = None
     if peer_event is not None:
         completed = await state.store.wait_for_peer(peer_event, timeout=deadline_secs)
         if completed:
@@ -570,16 +517,15 @@ async def _apply(
     if (not use_cascade and cascade_mode() == ContentReviewMode.SHADOW
             and ai_response is not None and ai_response.status == 'refused'):
         await consult_context.remember_refusal(state.store, tenant_id, envelope)
+    if ai_response is not None and ai_response.status in {'unavailable', 'refused'}:
+        fallback_reason = ai_response.status
     if fallback_reason is not None:
-        rules_verdict, rules_outcome = _rules_only_verdict(
-            heuristic=heuristic,
-            triggered_categories=triggered_categories,
-            state=state,
-            enabled=enabled,
-            customer=customer,
-            assessed=assessed,
-            combined_rule_flags=combined_rule_flags,
-        )
+        if heuristic.filter_failed:
+            combined_rule_flags = merge_flags(combined_rule_flags, flags_from_categories(
+                {'review_unavailable'}, scope_key=scope_key,
+            ))
+        if enabled:
+            assessed.flags = merge_flags(assessed.flags, combined_rule_flags) or None
         notice = _rules_only_notice(
             reason=fallback_reason,
             review_class=review_class,
@@ -588,10 +534,10 @@ async def _apply(
             policy_version=policy_version,
             heuristic_version=heuristic_version,
             model_config_version=model_version,
-            outcome=rules_outcome,
+            outcome='allow_flagged',
             triggered_categories=triggered_categories,
         )
-        return rules_verdict, notice
+        return (assessed if enabled else customer), notice
 
     if reviewer_clearable is None and triggered_categories:
         _, reviewer_clearable = _review_input(
@@ -626,16 +572,6 @@ async def _apply(
         deny_reason = 'Content review blocked this request'
     elif unresolved:
         deny_reason = RETRYABLE_REVIEW_REASON
-
-    if ai_response is not None and ai_response.status in {'unavailable', 'refused'}:
-        if triggered_categories & state._blocking:
-            deny_reason = (
-                SELF_HARM_DENY_REASON
-                if 'self_harm' in triggered_categories
-                else RETRYABLE_REVIEW_REASON
-            )
-        else:
-            flagged |= triggered_categories & (state._blocking | state._flagging)
 
     flagged |= unclear & state._flagging
     model_flags = flags_from_categories(flagged, scope_key=scope_key, rule_ids=rule_ids)

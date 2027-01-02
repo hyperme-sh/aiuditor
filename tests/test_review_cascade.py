@@ -99,6 +99,27 @@ async def test_lab_only(case, lab):
         assert verdict.action == 'allow'
 
 
+@pytest.mark.parametrize(('text', 'category'), [
+    (TEXT, CATEGORY), ('fixture self harm intent text', 'self_harm'),
+])
+@pytest.mark.parametrize('lab', ['timeout', 'refused', 'unavailable', ruling('clear', 90, 'wrong')])
+async def test_incomplete_lab_flags_without_consult_and_replays(case, lab, text, category):
+    caller = case['state'].caller
+    caller.lab = lab
+    message = case['envelope'].request.body['messages'][0]
+    message['content'] = text
+    for _ in range(2):
+        verdict, notice = await apply_content_review(**case)
+        assert verdict.action == 'allow' and verdict.consult_summary is None
+        assert [flag.category for flag in verdict.flags] == [category]
+        assert notice.outcome == 'allow_flagged'
+        assert notice.triggered_categories == (category,)
+    message['content'] = 'CSAM'
+    verdict, notice = await apply_content_review(**case)
+    assert verdict.action == 'deny' and notice is None
+    assert [call['reviewer_role'] for call in caller.calls] == ['lab']
+
+
 async def test_consult_budget_replay_and_privacy(case):
     caller = case['state'].caller
     caller.lab = ruling('block')
