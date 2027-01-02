@@ -42,18 +42,42 @@ def _plain(message):
 
 
 def _key(tenant, text):
+    text = ' '.join(text.split())
     return hashlib.sha256(f'refused:{tenant}:{text}'.encode()).hexdigest()
 
 
+def _message_keys(tenant, message):
+    """Record individual text parts even when the full message is ineligible."""
+    if not isinstance(message, dict) or message.get('role') not in ('user', 'assistant'):
+        return set()
+    content = message.get('content')
+    if isinstance(content, str):
+        return {_key(tenant, content)} if content else set()
+    if not isinstance(content, list):
+        return set()
+    texts = []
+    for part in content:
+        text = part.get('text') if isinstance(part, dict) else part
+        if isinstance(text, str) and text:
+            texts.append(text)
+    if not texts:
+        return set()
+    return {_key(tenant, value) for value in (*texts, ''.join(texts), ' '.join(texts))}
+
+
 def _record(store, tenant, envelope):
-    # Use a larger, still fixed, recording budget. A single overflow marker
-    # suppresses the whole tenant's consults until this refusal would expire.
     messages = _messages(envelope, count=64, byte_limit=65_536)
-    if not messages:
-        store.record_refusals(tenant, None)
-        return
-    keys = {_key(tenant, text) for message in messages if (text := _plain(message))}
-    store.record_refusals(tenant, keys)
+    keys = set()
+    for message in messages:
+        parts = _message_keys(tenant, message)
+        if not parts and isinstance(message, dict) and message.get('role') in ('user', 'assistant'):
+            store.record_refusals(tenant, None)
+            return
+        keys.update(parts)
+        if len(keys) > 64:
+            store.record_refusals(tenant, None)
+            return
+    store.record_refusals(tenant, keys or None)
 
 
 async def remember_refusal(store, tenant, envelope):
@@ -61,8 +85,16 @@ async def remember_refusal(store, tenant, envelope):
 
 
 def _refused(store, tenant, messages):
-    keys = {_key(tenant, text) for message in messages if (text := _plain(message))}
-    return store.refusal_keys(tenant, keys)
+    parts = [_message_keys(tenant, message) for message in messages]
+    keys = set().union(*parts)
+    if len(keys) > 64:
+        return keys
+    denied = store.refusal_keys(tenant, keys)
+    # An ineligible part makes the whole outgoing message ineligible.
+    for group in parts:
+        if group & denied:
+            denied.update(group)
+    return denied
 
 
 async def shadow_allowed(store, tenant, envelope):

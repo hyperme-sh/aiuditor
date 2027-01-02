@@ -345,3 +345,24 @@ def test_stale_refusals_beyond_purge_limit_do_not_trigger_overflow(monkeypatch):
     store = ContentReviewStore(persist=persist)
     store.record_refusals(tenant, {'recent'})
     assert store.refusal_keys(tenant, {'recent', 'other'}) == {'recent'}
+
+
+@pytest.mark.parametrize('role', ['user', 'assistant'])
+async def test_mixed_refusal_protects_repackaged_parts(case, role):
+    store = case['state'].store
+    tenant = case['tenant_id']
+    subject = ReviewSubject(tenant_id=tenant)
+    env = case['envelope']
+    env.request.body['messages'] = [dict(role=role, content=[
+        {'type': 'text', 'text': 'first'},
+        {'type': 'image', 'data': 'excluded'},
+        {'type': 'text', 'text': 'second', 'extra': True},
+    ])]
+    await consult_context.remember_refusal(store, tenant, env)
+    for content in ('first', 'second', 'firstsecond', 'first second',
+                    [{'type': 'text', 'text': 'first'}, {'type': 'text', 'text': 'other'}]):
+        env.request.body['messages'] = [dict(role='user', content=content)]
+        assert not await consult_context.shadow_allowed(store, tenant, env)
+        assert not consult_context.eligible(env, subject, store)
+    env.request.body['messages'] = [dict(role='user', content='other')]
+    assert await consult_context.shadow_allowed(store, tenant, env)
