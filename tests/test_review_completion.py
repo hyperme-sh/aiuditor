@@ -41,8 +41,8 @@ async def review(state, tenant, env):
 
 
 @pytest.mark.parametrize('status', ['timeout', 'refused', 'unavailable'])
-@pytest.mark.parametrize(('text', 'action'), [(FLAG, 'allow'), (BLOCK, 'deny')])
-async def test_fallback_persists_and_replays_without_provider_diagnostics(status, text, action):
+@pytest.mark.parametrize('text', [FLAG, BLOCK])
+async def test_fallback_persists_and_replays_without_provider_diagnostics(status, text):
     class Caller:
         calls = 0
 
@@ -67,9 +67,8 @@ async def test_fallback_persists_and_replays_without_provider_diagnostics(status
     assert caller.calls == 1
     assert count(metrics.UPSTREAM, CLASS, status) == before + 1
     assert count(metrics.REUSE, CLASS, stored_status) == reused + 2
-    assert all(verdict.action == action and notice is None for verdict, notice in results)
-    if action == 'allow':
-        assert all(verdict.flags for verdict, _ in results)
+    assert all(verdict.action == 'allow' and verdict.flags and notice.outcome == 'allow_flagged'
+               and notice.reason == stored_status for verdict, notice in results)
     assert PRIVATE not in str(persist._content_reviews)
     assert text not in str(persist._content_reviews)
     await review(state, tenant, request_for(text + ' changed'))
@@ -147,7 +146,7 @@ async def test_rules_only_followers_get_independent_notices_without_caching():
     tenant = uuid.uuid4()
     results = await asyncio.gather(*(review(state, tenant, request_for(BLOCK)) for _ in range(3)))
     assert caller.calls == 1
-    assert all(verdict.action == 'deny' and notice.reason == 'review_funding_exhausted'
+    assert all(verdict.action == 'allow' and verdict.flags and notice.reason == 'review_funding_exhausted'
                for verdict, notice in results)
     assert len({notice.request_id for _, notice in results}) == 3
     await review(state, tenant, request_for(BLOCK))
@@ -168,8 +167,8 @@ async def test_review_deadline_cancels_stalled_call(monkeypatch):
     tenant = uuid.uuid4()
     for _ in range(2):
         verdict, notice = await asyncio.wait_for(review(state, tenant, request_for(BLOCK)), timeout=2)
-        assert verdict.action == 'deny'
-        assert notice is None
+        assert verdict.action == 'allow' and verdict.flags
+        assert notice.reason == 'unavailable'
     assert caller.calls == 1
 
 
@@ -205,7 +204,7 @@ async def test_cascade_shadow_notice_commits_independently(monkeypatch, rollback
     app_state = SimpleNamespace(aiuditor_persist=persist, content_review=state)
     request = SimpleNamespace(app=SimpleNamespace(state=app_state), headers={})
     review_class = 'aiuditor.internal_evaluation'
-    before = count(metrics.RULES_ONLY, review_class, 'deny')
+    before = count(metrics.RULES_ONLY, review_class, 'allow_flagged')
     if rollback:
         def fail_commit(*args):
             raise RuntimeError('rollback')
@@ -215,5 +214,37 @@ async def test_cascade_shadow_notice_commits_independently(monkeypatch, rollback
     await asyncio.gather(*state.background, return_exceptions=True)
     events = persist.rows.get('service_outbox', {}).get(str(tenant), {})
     assert len(events) == int(not rollback)
-    assert count(metrics.RULES_ONLY, review_class, 'deny') == before + int(not rollback)
+    assert count(metrics.RULES_ONLY, review_class, 'allow_flagged') == before + int(not rollback)
     assert BLOCK not in str(events)
+
+
+@pytest.mark.parametrize('text', ['ordinary fixture', BLOCK])
+async def test_filter_and_lab_failure_mark_review_unavailable(monkeypatch, text):
+    def fail(*args):
+        raise TimeoutError
+
+    monkeypatch.setattr(pipeline, 'filter_text', fail)
+    caller = StubCaller(AiServiceReviewResponse(request_id=uuid.uuid4(), status='unavailable'))
+    state = pipeline.ContentReviewState(caller, ContentReviewStore(), FIXTURE_PACK)
+    verdict, notice = await review(state, uuid.uuid4(), request_for(text))
+    assert verdict.action == 'allow'
+    assert 'review_unavailable' in {flag.category for flag in verdict.flags}
+    assert notice.outcome == 'allow_flagged'
+    assert notice.triggered_categories == (('malware_intrusion',) if text == BLOCK else ())
+    assert caller.calls == int(text == BLOCK)
+
+
+@pytest.mark.parametrize('status', ['refused', 'unavailable'])
+async def test_previous_cache_cannot_supply_fallback(monkeypatch, status):
+    from aiuditor_service.content_review import store as cache
+
+    tenant = uuid.uuid4()
+    env = request_for(BLOCK)
+    caller = StubCaller(AiServiceReviewResponse(request_id=uuid.uuid4(), status=status))
+    state = pipeline.ContentReviewState(caller, ContentReviewStore(), FIXTURE_PACK)
+    with monkeypatch.context() as old:
+        old.setattr(cache, 'CACHE_VERSION', ())
+        await review(state, tenant, env)
+    verdict, notice = await review(state, tenant, env)
+    assert caller.calls == 2
+    assert verdict.action == 'allow' and notice.outcome == 'allow_flagged'

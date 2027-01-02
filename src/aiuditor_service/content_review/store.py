@@ -15,6 +15,9 @@ OVERFLOW_KEY = hashlib.sha256(b'aiuditor:refusal-overflow:v1').hexdigest()
 DEFAULT_REUSE_WINDOW = timedelta(minutes=10)
 
 
+CACHE_VERSION = ('rules-only:v2',)
+
+
 def body_cache_key(
     *,
     tenant_id: uuid.UUID,
@@ -34,6 +37,7 @@ def body_cache_key(
     digest = hashlib.sha256(
         json.dumps(
             [
+                *CACHE_VERSION,
                 str(tenant_id),
                 str(user_id or uuid.UUID(int=0)),
                 protocol,

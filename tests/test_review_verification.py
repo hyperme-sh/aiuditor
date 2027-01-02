@@ -110,7 +110,7 @@ async def test_malware_exception_is_test_only(monkeypatch, mode, rules_only):
         principal=person, status=verified(person), expires_at=int(time.time()) + 60)
     monkeypatch.setattr(httpx, 'AsyncClient', lambda **kw: pytest.fail('local review contacted owner'))
     verdict = await review_async(request, store, tenant, env)
-    if mode == 'test':
+    if mode == 'test' or rules_only:
         assert verdict.action == 'allow' and verdict.route
         assert verdict.flags[0].category == 'malware_intrusion'
     else:
@@ -132,7 +132,7 @@ async def test_no_harness_authority_and_enterprise_first(monkeypatch):
 
 
 @pytest.mark.parametrize('extra', ['fixture self harm intent text', ''])
-async def test_research_does_not_override_other_or_unresolved_blocks(monkeypatch, extra):
+async def test_verified_rules_only_preserves_unconfirmed_flags(monkeypatch, extra):
     response = {'status': 'deterministic_only'} if extra else {'status': 'unavailable'}
     request, store, tenant, _ = setup_review(monkeypatch, response)
     monkeypatch.setenv('AIUDITOR_VERIFICATION_ENVIRONMENT', 'test')
@@ -141,7 +141,11 @@ async def test_research_does_not_override_other_or_unresolved_blocks(monkeypatch
         principal=person, status=verified(person), expires_at=int(time.time()) + 60)
     env = request_for(BLOCK + ' ' + extra)
     env.routing.locality = 'local'
-    assert (await review_async(request, store, tenant, env)).action == 'deny'
+    verdict = await review_async(request, store, tenant, env)
+    assert verdict.action == 'allow'
+    expected = {'malware_intrusion'} | ({'self_harm'} if extra else set())
+    assert {flag.category for flag in verdict.flags} == expected
+
 
 
 @pytest.mark.parametrize('value', [None, '', '   '])
@@ -217,3 +221,54 @@ async def test_transport_url_errors_are_unverified(monkeypatch, error):
     assert await v.authenticated_principal(request, person.tenant_id, False) is None
     assert await v.read_status(request, person, False) is None
     assert calls == ['GET', 'POST']
+
+
+@pytest.mark.parametrize('reason', ['review_funding_exhausted', 'no_qualifying_model'])
+@pytest.mark.parametrize('text,category', [(BLOCK, 'malware_intrusion'),
+                                          ('fixture self harm intent text', 'self_harm')])
+async def test_local_rules_only_commits_flagged_outcome(monkeypatch, reason, text, category):
+    request, store, tenant, _ = setup_review(monkeypatch, {'status': 'deterministic_only', 'reason': reason})
+    person = actor(tenant)
+    request.state.local_assessment = v.LocalAssessment(
+        principal=person, status=verified(person), expires_at=int(time.time()) + 60)
+    env = request_for(text)
+    env.routing.locality = 'local'
+    verdict = await review_async(request, store, tenant, env)
+    assert verdict.action == 'allow' and verdict.flags[0].category == category
+    event, = request.app.state.aiuditor_persist.rows['service_outbox'][str(tenant)].values()
+    assert event['event_type'] == 'aiuditor.review.rules_only.v1'
+    assert event['payload']['outcome'] == 'allow_flagged'
+    assert event['payload']['triggered_categories'] == [category]
+    assert event['payload']['reason'] == reason
+
+
+@pytest.mark.parametrize('failure', ['timeout', 'invalid', 'refused', 'filter'])
+async def test_incomplete_review_commits_rules_only_notice(monkeypatch, failure):
+    from aiuditor_service.content_review import pipeline
+
+    request, store, tenant, caller = setup_review(monkeypatch, {'status': 'refused'})
+    monkeypatch.setenv('AIUDITOR_REVIEW_CASCADE_MODE', 'enabled')
+    calls = []
+
+    async def incomplete(request_id, reviewer_role, **kwargs):
+        calls.append(reviewer_role)
+        if failure == 'timeout':
+            raise TimeoutError
+        if failure == 'invalid':
+            return AiServiceReviewResponse(request_id=request_id, status='decided',
+                                           result={'findings': []})
+        return AiServiceReviewResponse(request_id=request_id, status='refused')
+
+    if failure == 'filter':
+        def fail_filter(*args):
+            raise RuntimeError
+        monkeypatch.setattr(pipeline, 'filter_text', fail_filter)
+    monkeypatch.setattr(caller, 'review', incomplete)
+    text = 'ordinary fixture' if failure == 'filter' else 'fixture self harm intent text'
+    verdict = await review_async(request, store, tenant, request_for(text))
+    assert verdict.action == 'allow'
+    assert calls == ([] if failure == 'filter' else ['lab'])
+    event, = request.app.state.aiuditor_persist.rows['service_outbox'][str(tenant)].values()
+    assert event['event_type'] == 'aiuditor.review.rules_only.v1'
+    assert event['payload']['outcome'] == 'allow_flagged'
+    assert event['payload']['triggered_categories'] == ([] if failure == 'filter' else ['self_harm'])
